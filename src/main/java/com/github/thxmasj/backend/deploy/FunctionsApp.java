@@ -1,4 +1,4 @@
-package com.github.thxmasj.statemachine.deploy;
+package com.github.thxmasj.backend.deploy;
 
 import static java.util.stream.Collectors.joining;
 

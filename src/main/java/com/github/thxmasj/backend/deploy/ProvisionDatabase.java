@@ -1,4 +1,4 @@
-package com.github.thxmasj.statemachine.deploy;
+package com.github.thxmasj.backend.deploy;
 
 import com.microsoft.sqlserver.jdbc.SQLServerDataSource;
 import java.sql.Connection;
