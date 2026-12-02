@@ -31,9 +31,9 @@ import java.util.Map;
 ///     looks at, or 0 for no alerts. Azure Monitor accepts e.g. 1, 5, 10 and 15, and charges more for the frequent
 ///     ones.
 /// @param databaseAdministrator the Microsoft Entra administrator of the database server, which must be the principal
-///     the Azure CLI and Pulumi are logged in as, as the deployment logs in to the database with its access token
+///     the Azure CLI and Pulumi are logged in as, as the deployment provisions the database with its access token
 /// @param deployerIp public IP address of the machine running the deployment, which is allowed through the database
-///     firewall to provision the database and run the migrate admin process
+///     firewall to provision the database
 /// @param workDirectory directory where the deployment package is built
 public record FunctionsAppArgs(
     String image,

@@ -9,6 +9,19 @@ import com.pulumi.azurenative.authorization.AuthorizationFunctions;
 import com.pulumi.azurenative.authorization.RoleAssignment;
 import com.pulumi.azurenative.authorization.RoleAssignmentArgs;
 import com.pulumi.azurenative.authorization.enums.PrincipalType;
+import com.pulumi.azurenative.containerinstance.ContainerGroup;
+import com.pulumi.azurenative.containerinstance.ContainerGroupArgs;
+import com.pulumi.azurenative.containerinstance.enums.ContainerGroupRestartPolicy;
+import com.pulumi.azurenative.containerinstance.enums.OperatingSystemTypes;
+import com.pulumi.azurenative.containerinstance.enums.ResourceIdentityType;
+import com.pulumi.azurenative.containerinstance.inputs.ContainerArgs;
+import com.pulumi.azurenative.containerinstance.inputs.ContainerGroupIdentityArgs;
+import com.pulumi.azurenative.containerinstance.inputs.EnvironmentVariableArgs;
+import com.pulumi.azurenative.containerinstance.inputs.ImageRegistryCredentialArgs;
+import com.pulumi.azurenative.containerinstance.inputs.ResourceRequestsArgs;
+import com.pulumi.azurenative.containerinstance.inputs.ResourceRequirementsArgs;
+import com.pulumi.azurenative.containerregistry.Registry;
+import com.pulumi.azurenative.containerregistry.RegistryArgs;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentity;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentityArgs;
 import com.pulumi.azurenative.operationalinsights.Workspace;
@@ -75,18 +88,22 @@ import java.util.stream.Stream;
 /// connections.
 ///
 /// The application is a container image like those of the apps, see [FunctionsAppArgs#image()]. It is run as a custom
-/// handler, see [FunctionPackage]. Deploying runs these steps on the deploying machine, which therefore needs the
-/// Docker CLI, the Azure CLI, and access to the database:
+/// handler, see [FunctionPackage]. Deploying runs these steps, which need the Docker CLI and the Azure CLI on the
+/// deploying machine, and the first one access to the database:
 ///
-/// 1. [ProvisionDatabase] creates the application's database user and role.
-/// 2. The image runs the migrate admin process.
+/// 1. [ProvisionDatabase] creates the database users of the application and of the migrate admin process, and the
+///    application's role.
+/// 2. The image is pushed to a container registry of the application, and run in Azure Container Instances to run the
+///    migrate admin process. The deploying machine waits for it to exit.
 /// 3. The Azure CLI deploys the package to the function app.
 ///
 /// Each step runs again when its inputs change, for example the image for the last two steps.
 ///
 /// The database server allows Microsoft Entra authentication only. Its administrator is the principal the Azure CLI is
-/// logged in as, see [FunctionsAppArgs#databaseAdministrator()], and the first two steps log in with its access token.
-/// The application logs in as a user-assigned managed identity of the function app, which has a user in the database.
+/// logged in as, see [FunctionsAppArgs#databaseAdministrator()], and the first step logs in with its access token. The
+/// application and the migrate admin process log in as user-assigned managed identities of their own, which have users
+/// in the database. The migrate admin process may only create schemas and tables, so code from the image never runs
+/// with the rights of the administrator.
 ///
 /// What the application writes to stdout is collected by Application Insights, and the events it writes for
 /// monitoring raise alerts in Azure Monitor by their severity, see [EventAlert].
@@ -94,10 +111,33 @@ public class FunctionsApp extends ComponentResource {
 
   /// Storage Blob Data Owner, which the Functions host needs on its storage account
   private static final String STORAGE_BLOB_DATA_OWNER = "b7e6dc6d-f1e8-4753-8033-0f276bb0955b";
+  /// AcrPull, which the migrate admin process needs on the registry to pull the image
+  private static final String ACR_PULL = "7f951dda-4ed3-4680-a7ca-43fe172d538d";
   private static final String DATABASE_USER = "app";
+  private static final String DATABASE_MIGRATION_USER = "migrate";
   /// Gets an access token for Azure SQL for the principal the Azure CLI is logged in as
   private static final String DATABASE_ACCESS_TOKEN = "DATABASE_ACCESS_TOKEN=$(az account get-access-token"
       + " --resource https://database.windows.net/ --query accessToken --output tsv) && export DATABASE_ACCESS_TOKEN && ";
+  /// Waits for the migrate admin process in Azure Container Instances to exit, at most 20 minutes, prints what it wrote,
+  /// and fails unless it exited with 0
+  static final String AWAIT_MIGRATION = """
+      show() { az container show --resource-group "$RESOURCE_GROUP" --name "$CONTAINER_GROUP" --output tsv --query "containers[0].instanceView.currentState.$1"; }
+      for i in $(seq 240); do
+        state=$(show state) || exit 1
+        [ "$state" = Terminated ] && break
+        sleep 5
+      done
+      az container logs --resource-group "$RESOURCE_GROUP" --name "$CONTAINER_GROUP"
+      if [ "$state" != Terminated ]; then
+        echo "The migrate admin process did not exit within 20 minutes, its state is $state" >&2
+        exit 1
+      fi
+      code=$(show exitCode) || exit 1
+      if [ "$code" != 0 ]; then
+        echo "The migrate admin process exited with $code" >&2
+        exit 1
+      fi
+      """;
 
   private final Output<String> url;
   private final Output<String> resourceGroupName;
@@ -191,6 +231,12 @@ public class FunctionsApp extends ComponentResource {
     args.environment().forEach((key, value) -> databaseEnvironment.put(key, Output.of(value)));
     args.urlEnvironment().forEach(key -> databaseEnvironment.put(key, Output.format("https://%s", appHostName)));
 
+    // The identity the migrate admin process logs in to the database as, and pulls the image from the registry as.
+    // The deploying machine can't get tokens for a managed identity, so the migrate admin process runs in Azure.
+    var migrateIdentity = new UserAssignedIdentity(name + "-migrate", UserAssignedIdentityArgs.builder()
+        .resourceGroupName(group.name())
+        .build(), child());
+
     var provision = new Command(name + "-provision-database", CommandArgs.builder()
         .create(DATABASE_ACCESS_TOKEN + shell(List.of(javaExecutable(), "-cp", classPath(), ProvisionDatabase.class.getName())))
         .environment(environment(Map.of(
@@ -198,22 +244,74 @@ public class FunctionsApp extends ComponentResource {
             "DATABASE_NAME", database.name(),
             "DATABASE_USER", Output.of(DATABASE_USER),
             "DATABASE_CLIENT_ID", identity.clientId(),
-            "DATABASE_ROLE", Output.of(args.databaseRole())
+            "DATABASE_ROLE", Output.of(args.databaseRole()),
+            "DATABASE_MIGRATION_USER", Output.of(DATABASE_MIGRATION_USER),
+            "DATABASE_MIGRATION_CLIENT_ID", migrateIdentity.clientId()
         )))
         .build(), child(database, allowDeployer));
 
+    // The image is pushed to a registry of the application's own, which Azure Container Instances pulls it from. Its
+    // name is at most 50 letters and digits, including the 8 random characters added.
+    var registry = new Registry(name.replace("-", ""), RegistryArgs.builder()
+        .resourceGroupName(group.name())
+        .sku(com.pulumi.azurenative.containerregistry.inputs.SkuArgs.builder()
+            .name(com.pulumi.azurenative.containerregistry.enums.SkuName.Basic)
+            .build())
+        .adminUserEnabled(false)
+        .build(), child());
+    var registryAccess = new RoleAssignment(name + "-registry", RoleAssignmentArgs.builder()
+        .scope(registry.id())
+        .roleDefinitionId(roleDefinition(ACR_PULL))
+        .principalId(migrateIdentity.principalId())
+        .principalType(PrincipalType.ServicePrincipal)
+        .build(), child());
+    // Tagged with the image id, so that a new image is pushed and migrated
+    Output<String> remoteImage = Output.format("%s/%s:%s", registry.loginServer(), name, image.id().replace("sha256:", ""));
+    var push = new Command(name + "-push-image", CommandArgs.builder()
+        .create(shell(List.of("az", "acr", "login", "--name", "$REGISTRY")) + " && "
+            + shell(List.of("docker", "tag", image.id(), "$IMAGE")) + " && "
+            + shell(List.of("docker", "push", "$IMAGE")))
+        .environment(environment(Map.of("REGISTRY", registry.name(), "IMAGE", remoteImage)))
+        .build(), child());
+
     Map<String, Output<String>> migrateEnvironment = new LinkedHashMap<>(databaseEnvironment);
-    migrateEnvironment.put("DATABASE_AUTHENTICATION", Output.of("ActiveDirectoryAccessToken"));
+    migrateEnvironment.put("DATABASE_AUTHENTICATION", Output.of("ActiveDirectoryManagedIdentity"));
+    migrateEnvironment.put("DATABASE_USER", migrateIdentity.clientId());
     migrateEnvironment.put("DATABASE_ROLE", Output.of(args.databaseRole()));
-    List<String> migrate = new ArrayList<>(List.of("docker", "run", "--rm", "--platform", ContainerImage.PLATFORM));
-    migrateEnvironment.keySet().forEach(key -> migrate.addAll(List.of("--env", key)));
-    migrate.addAll(List.of("--env", "DATABASE_ACCESS_TOKEN"));
-    migrate.add(image.id());
-    migrate.addAll(args.migrateArgs());
+    // Runs once, and is replaced, and so run again, when anything about it changes, such as the image. The command
+    // replaces the entry point of the image, unlike the arguments of docker run.
+    var migrateContainer = new ContainerGroup(name + "-migrate", ContainerGroupArgs.builder()
+        .resourceGroupName(group.name())
+        .osType(OperatingSystemTypes.Linux)
+        .restartPolicy(ContainerGroupRestartPolicy.Never)
+        .identity(migrateIdentity.id().applyValue(id -> ContainerGroupIdentityArgs.builder()
+            .type(ResourceIdentityType.UserAssigned)
+            .userAssignedIdentities(List.of(id))
+            .build()))
+        .imageRegistryCredentials(Output.tuple(registry.loginServer(), migrateIdentity.id()).applyValue(r ->
+            List.of(ImageRegistryCredentialArgs.builder().server(r.t1).identity(r.t2).build())))
+        .containers(Output.tuple(remoteImage, environment(migrateEnvironment)).applyValue(c -> List.of(
+            ContainerArgs.builder()
+                .name("migrate")
+                .image(c.t1)
+                .command(image.command(args.migrateArgs()))
+                .environmentVariables(c.t2.entrySet().stream()
+                    .map(e -> EnvironmentVariableArgs.builder().name(e.getKey()).value(e.getValue()).build())
+                    .toList())
+                .resources(ResourceRequirementsArgs.builder()
+                    .requests(ResourceRequestsArgs.builder().cpu(1.0).memoryInGB(1.0).build())
+                    .build())
+                .build())))
+        .build(), CustomResourceOptions.builder()
+        .parent(this)
+        .dependsOn(provision, push, registryAccess, allowAzure)
+        .replaceOnChanges("*")
+        .build());
     var migration = new Command(name + "-migrate", CommandArgs.builder()
-        .create(DATABASE_ACCESS_TOKEN + shell(migrate))
-        .environment(environment(migrateEnvironment))
-        .build(), child(provision));
+        .create(AWAIT_MIGRATION)
+        .environment(environment(Map.of("RESOURCE_GROUP", group.name(), "CONTAINER_GROUP", migrateContainer.name())))
+        .triggers(migrateContainer.id().applyValue(id -> List.<Object>of(id)))
+        .build(), child(migrateContainer));
 
     // Function app
 
@@ -298,9 +396,7 @@ public class FunctionsApp extends ComponentResource {
         .build(), child());
     var storageAccess = new RoleAssignment(name + "-storage", RoleAssignmentArgs.builder()
         .scope(storage.id())
-        .roleDefinitionId(AuthorizationFunctions.getClientConfig().applyValue(c ->
-            "/subscriptions/" + c.subscriptionId() + "/providers/Microsoft.Authorization/roleDefinitions/"
-                + STORAGE_BLOB_DATA_OWNER))
+        .roleDefinitionId(roleDefinition(STORAGE_BLOB_DATA_OWNER))
         .principalId(app.identity().applyValue(i -> i.orElseThrow().principalId()))
         .principalType(PrincipalType.ServicePrincipal)
         .build(), child());
@@ -353,6 +449,11 @@ public class FunctionsApp extends ComponentResource {
 
   private CustomResourceOptions child(Resource... dependencies) {
     return CustomResourceOptions.builder().parent(this).dependsOn(dependencies).build();
+  }
+
+  private static Output<String> roleDefinition(String id) {
+    return AuthorizationFunctions.getClientConfig().applyValue(c ->
+        "/subscriptions/" + c.subscriptionId() + "/providers/Microsoft.Authorization/roleDefinitions/" + id);
   }
 
   private static Output<NameValuePairArgs> setting(String name, Output<String> value) {

@@ -12,29 +12,49 @@ import java.util.stream.Stream;
 
 /// A container image in the local Docker engine. The application is distributed as an image, which is run as is for
 /// the migrate admin process, and whose file system is repackaged for Azure Functions.
-public record ContainerImage(String id, String platform, List<String> command) {
+///
+/// @param entrypoint the entry point of the image, which arguments given when running it are passed to
+/// @param cmd the arguments passed to the entry point when running the image without arguments
+public record ContainerImage(String id, String platform, List<String> entrypoint, List<String> cmd) {
 
   /// The platform Azure Functions runs on
   public static final String PLATFORM = "linux/amd64";
 
   public static ContainerImage inspect(String reference) {
     // An image may lack Entrypoint or Cmd altogether, which index gives as nothing rather than failing on, as
-    // .Config.Cmd does with some Docker engines
+    // .Config.Cmd does with some Docker engines. Each argument is on a line of its own, after E for the entry point
+    // or C for Cmd.
     String format = "{{.Id}}\n{{.Os}}/{{.Architecture}}\n"
-        + "{{range index .Config \"Entrypoint\"}}{{println .}}{{end}}{{range index .Config \"Cmd\"}}{{println .}}{{end}}";
+        + "{{range index .Config \"Entrypoint\"}}E {{println .}}{{end}}{{range index .Config \"Cmd\"}}C {{println .}}{{end}}";
     return parse(reference, docker("image", "inspect", "--format", format, reference));
   }
 
-  /// @param output the id, the platform, and each argument of the command on a line of its own, followed by the line
-  ///     break Docker adds
+  /// @param output the id, the platform, and each argument of the entry point and Cmd on a line of its own, after `E `
+  ///     or `C `, followed by the line break Docker adds
   static ContainerImage parse(String reference, String output) {
     String withoutLastLineBreak = output.endsWith("\n") ? output.substring(0, output.length() - 1) : output;
     List<String> lines = withoutLastLineBreak.lines().toList();
-    ContainerImage image = new ContainerImage(lines.get(0), lines.get(1), lines.subList(2, lines.size()));
+    List<String> arguments = lines.subList(2, lines.size());
+    ContainerImage image = new ContainerImage(
+        lines.get(0),
+        lines.get(1),
+        arguments.stream().filter(a -> a.startsWith("E ")).map(a -> a.substring(2)).toList(),
+        arguments.stream().filter(a -> a.startsWith("C ")).map(a -> a.substring(2)).toList()
+    );
     if (!image.platform().equals(PLATFORM))
       throw new IllegalArgumentException("Image " + reference + " is for " + image.platform() + ", not " + PLATFORM
           + ". Build it with --platform " + PLATFORM + ".");
     return image;
+  }
+
+  /// The command the image runs without arguments: the entry point followed by Cmd
+  public List<String> command() {
+    return Stream.concat(entrypoint.stream(), cmd.stream()).toList();
+  }
+
+  /// The command the image runs with the given arguments, which replace Cmd as with `docker run`
+  public List<String> command(List<String> arguments) {
+    return Stream.concat(entrypoint.stream(), arguments.stream()).toList();
   }
 
   /// Extracts the file system of the image into an empty directory
