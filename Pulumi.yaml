@@ -1,7 +1,7 @@
 # Deploys an application built with the state machine to Azure Functions with a serverless Azure SQL database. See
 # docs/azure-functions.md. Build the program before running Pulumi, from the repository root:
 #
-#   mvn package -pl deploy -am -DskipTests
+#   mvn package -pl :deploy -am -DskipTests
 
 name: tits-azure-functions
 description: An application built with the state machine on Azure Functions with a serverless Azure SQL database
