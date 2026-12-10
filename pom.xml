@@ -11,11 +11,6 @@
 
   <artifactId>deploy</artifactId>
 
-  <properties>
-    <!-- Not a library -->
-    <maven.deploy.skip>true</maven.deploy.skip>
-  </properties>
-
   <build>
     <finalName>deploy</finalName>
     <plugins>
