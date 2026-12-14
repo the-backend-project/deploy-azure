@@ -15,7 +15,7 @@ import java.util.Map;
 /// tables in them and grant access to them. Schemas owned by `dbo`, which earlier versions of the deployment created
 /// by migrating as the administrator, are transferred to it.
 ///
-/// This is the Azure counterpart of the `database/init.sql` of the apps, which provision a local database.
+/// This is the Azure counterpart of the `database/init-*.sql` of the apps, which provision a local database.
 public final class ProvisionDatabase {
 
   // The users are created with the client id of their managed identity as SID, and TYPE = E for an Entra application,
