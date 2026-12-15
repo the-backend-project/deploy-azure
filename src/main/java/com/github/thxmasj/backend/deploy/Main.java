@@ -19,6 +19,9 @@ import java.util.Optional;
 /// in `Pulumi.yaml`.
 public final class Main {
 
+  /// The arguments which run the migrate admin process of the apps, unless `migrateArgs` says otherwise
+  static final List<String> DEFAULT_MIGRATE_ARGS = List.of("migrate");
+
   private Main() {}
 
   public static void main(String[] args) {
@@ -31,7 +34,7 @@ public final class Main {
         optional(config, "name").orElse(ctx.stackName()),
         new FunctionsAppArgs(
             config.require("image"),
-            config.getObject("migrateArgs", TypeShape.list(String.class)).orElse(List.of("migrate")),
+            config.getObject("migrateArgs", TypeShape.list(String.class)).orElse(DEFAULT_MIGRATE_ARGS),
             config.getObject("environment", TypeShape.map(String.class, String.class)).orElse(Map.of()),
             config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
                 .applyValue(e -> e.orElse(Map.of())),
