@@ -2,34 +2,152 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <parent>
-    <groupId>com.github.thxmasj.backend</groupId>
-    <artifactId>backend-tools</artifactId>
-    <version>0.6.0-SNAPSHOT</version>
-  </parent>
   <modelVersion>4.0.0</modelVersion>
 
-  <artifactId>deploy</artifactId>
+  <groupId>com.github.thxmasj.backend.deploy</groupId>
+  <artifactId>deploy-azure</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+
+  <name>deploy-azure</name>
+  <description>
+    Deploys an application built with the backend libraries to Azure Functions with a serverless Azure SQL database
+  </description>
+
+  <properties>
+    <!-- The release of the backend libraries whose conventions the tests check the deployment against: the lines of
+         JsonLinesListener of core, and the image of the hello world demo, built from the release's tag (see
+         bin/test-hello-world.sh) -->
+    <backend.version>0.5.0</backend.version>
+    <!-- Set with -DhelloWorldImage, see the surefire plugin below -->
+    <helloWorldImage/>
+    <maven.compiler.release>25</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <!-- A release publishes the library to the GitHub Packages of this repository. The id is that of the server in
+       Maven's settings.xml with the credentials, which the workflow Publish package to GitHub Packages writes. -->
+  <distributionManagement>
+    <repository>
+      <id>github</id>
+      <name>GitHub Packages</name>
+      <url>https://maven.pkg.github.com/the-backend-project/deploy-azure</url>
+    </repository>
+  </distributionManagement>
+
+  <!-- The backend libraries, which only the tests use, are published to GitHub Packages, which needs a token with
+       read:packages also for a public package: see the README -->
+  <repositories>
+    <repository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/the-backend-project/backend</url>
+      <snapshots>
+        <enabled>false</enabled>
+      </snapshots>
+    </repository>
+  </repositories>
 
   <build>
-    <finalName>deploy</finalName>
+    <finalName>deploy-azure</finalName>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <artifactId>maven-compiler-plugin</artifactId>
+          <version>3.16.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-surefire-plugin</artifactId>
+          <version>3.7.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-source-plugin</artifactId>
+          <version>3.4.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-jar-plugin</artifactId>
+          <version>3.5.1</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-clean-plugin</artifactId>
+          <version>3.5.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-resources-plugin</artifactId>
+          <version>3.5.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-install-plugin</artifactId>
+          <version>3.2.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-deploy-plugin</artifactId>
+          <version>3.2.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-dependency-plugin</artifactId>
+          <version>3.11.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-enforcer-plugin</artifactId>
+          <version>3.7.0</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-site-plugin</artifactId>
+          <version>3.22.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.codehaus.mojo</groupId>
+          <artifactId>versions-maven-plugin</artifactId>
+          <version>2.26.0</version>
+        </plugin>
+      </plugins>
+    </pluginManagement>
     <plugins>
       <plugin>
-        <!-- Unlike the other modules, this is not a JPMS module, as its dependencies are not -->
-        <artifactId>maven-compiler-plugin</artifactId>
+        <artifactId>maven-enforcer-plugin</artifactId>
         <executions>
           <execution>
-            <id>default-testCompile</id>
-            <configuration combine.self="override" />
+            <id>enforce</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <!-- Older Maven versions silently ignore the trusted checksums configuration in .mvn/maven.config -->
+                <requireMavenVersion>
+                  <version>[3.9,)</version>
+                </requireMavenVersion>
+                <!-- Fails when Maven's nearest wins picks an older version of a dependency than another dependency asks for -->
+                <requireUpperBoundDeps/>
+              </rules>
+            </configuration>
           </execution>
         </executions>
       </plugin>
       <plugin>
         <artifactId>maven-surefire-plugin</artifactId>
-        <configuration combine.self="override" />
+        <configuration>
+          <!-- The image of the hello world demo, which HelloWorldTest deploys locally when it is set (see
+               bin/test-hello-world.sh), and skips otherwise -->
+          <systemPropertyVariables>
+            <helloWorldImage>${helloWorldImage}</helloWorldImage>
+          </systemPropertyVariables>
+        </configuration>
       </plugin>
       <plugin>
-        <!-- Pulumi runs the jar (see Pulumi.yaml), which finds its dependencies in lib/ -->
+        <artifactId>maven-source-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>attach-sources</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>jar-no-fork</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- Pulumi runs the jar (see Pulumi.yaml), which finds its dependencies in lib/. A Pulumi program of another
+             project depends on the jar as a library instead. -->
         <artifactId>maven-jar-plugin</artifactId>
         <configuration>
           <archive>
@@ -71,6 +189,53 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
+      <dependency>
+        <groupId>com.pulumi</groupId>
+        <artifactId>pulumi</artifactId>
+        <version>1.40.7</version>
+      </dependency>
+      <dependency>
+        <groupId>com.pulumi</groupId>
+        <artifactId>azure-native</artifactId>
+        <version>3.32.1</version>
+      </dependency>
+      <dependency>
+        <groupId>com.pulumi</groupId>
+        <artifactId>command</artifactId>
+        <version>1.3.0</version>
+      </dependency>
+      <dependency>
+        <groupId>com.pulumi</groupId>
+        <artifactId>random</artifactId>
+        <version>4.21.6</version>
+      </dependency>
+      <dependency>
+        <groupId>com.microsoft.sqlserver</groupId>
+        <artifactId>mssql-jdbc</artifactId>
+        <version>13.6.3.jre11</version>
+      </dependency>
+      <dependency>
+        <!-- Pulumi's reflections asks for 1.7, the backend libraries of the tests for 2.0, which the backend libraries
+             also manage -->
+        <groupId>org.slf4j</groupId>
+        <artifactId>slf4j-api</artifactId>
+        <version>2.0.20</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.thxmasj.backend</groupId>
+        <artifactId>core</artifactId>
+        <version>${backend.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.junit.jupiter</groupId>
+        <artifactId>junit-jupiter</artifactId>
+        <version>6.1.3</version>
+      </dependency>
+      <dependency>
+        <groupId>org.assertj</groupId>
+        <artifactId>assertj-core</artifactId>
+        <version>3.27.7</version>
+      </dependency>
     </dependencies>
   </dependencyManagement>
 
@@ -94,6 +259,13 @@
     <dependency>
       <groupId>com.microsoft.sqlserver</groupId>
       <artifactId>mssql-jdbc</artifactId>
+    </dependency>
+    <dependency>
+      <!-- For the tests of the conventions of the applications built with the backend libraries, such as the lines of
+           JsonLinesListener which EventAlert's query reads -->
+      <groupId>com.github.thxmasj.backend</groupId>
+      <artifactId>core</artifactId>
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

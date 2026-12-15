@@ -1,0 +1,66 @@
+# Project settings for Mistral Vibe. Vibe loads them only when the folder is trusted. Put your own settings in
+# ~/.vibe/config.toml.
+
+# The migrations Vibe has applied to this file. Without them, Vibe rewrites the file when it starts, which removes the
+# comments and re-sorts the lists.
+applied_migrations = ["bash_read_only_defaults_v1"]
+
+[tools.bash]
+# Lets a long command run for up to an hour, as in the other repositories of the organization.
+default_timeout = 1800
+max_timeout_seconds = 3600
+
+# Commands that run without asking. A command matches when it equals an entry or starts with an entry followed by a
+# space. This list replaces Vibe's default list, so the first two lines repeat the defaults.
+allowlist = [
+  "cd", "echo", "git diff", "git log", "git status", "tree", "whoami",
+  "basename", "cat", "comm", "cut", "date", "diff", "dirname", "du", "file", "find", "fmt", "fold", "grep", "head",
+  "join", "less", "ls", "md5sum", "more", "nl", "od", "paste", "pwd", "readlink", "sha1sum", "sha256sum", "shasum",
+  "sort", "stat", "sum", "tac", "tail", "tr", "uname", "uniq", "wc", "which",
+  "git show",
+  "git branch --list",
+  "git worktree list",
+  "git rev-parse",
+  "git remote -v",
+  "git fetch",
+  "mvn",
+  "bin/test-hello-world.sh",
+  "gh issue view",
+  "gh issue list",
+  "gh pr view",
+  "gh pr list",
+  "gh pr diff",
+  "gh pr checks",
+  "gh run view",
+  "gh run list",
+  "gh repo view",
+  "gh project view",
+  "gh project field-list",
+  "gh project item-list",
+  "git branch -m",
+  "git add",
+  "git commit",
+  "git rebase",
+  "git merge",
+  "git push",
+  "gh issue edit",
+  "gh project item-add",
+  "gh project item-edit",
+  "gh pr create",
+]
+
+# Commands that are refused. This list replaces Vibe's default list, so the first two lines repeat the defaults.
+# Matching by prefix only refuses a force push when the option comes right after `git push`.
+denylist = [
+  "gdb", "pdb", "passwd",
+  "nano", "vim", "vi", "emacs", "bash -i", "sh -i", "zsh -i", "fish -i", "dash -i", "screen", "tmux",
+  "git push --force", "git push --force-with-lease", "git push -f",
+]
+
+# Edits and new files inside the working directory are made without asking, as in Vibe's accept-edits profile. Files
+# outside it, and sensitive files such as .env, still ask.
+[tools.edit]
+permission = "always"
+
+[tools.write_file]
+permission = "always"
