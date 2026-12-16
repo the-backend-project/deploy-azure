@@ -58,8 +58,6 @@ public final class Main {
       config.getBoolean("databaseUseFreeLimit").ifPresent(database::useFreeLimit);
       optional(config, "deployerIp").ifPresent(database::deployerIp);
       args.database(database);
-    } else {
-      args.noDatabase();
     }
 
     var scale = scale();

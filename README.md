@@ -283,9 +283,9 @@ repository:
 ```
 
 The component takes a name, which its resources are named after, and `FunctionsAppArgs`, built with
-`FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image and the database has a default, the same as
-in [Configuration](#configuration), and the settings are in groups, each a record with a builder of its own, which a
-static method named after the group starts, e.g. `FunctionsAppArgs.Database.database()`:
+`FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image has a default, the same as in
+[Configuration](#configuration) but for the database, and the settings are in groups, each a record with a builder of
+its own, which a static method named after the group starts, e.g. `FunctionsAppArgs.Database.database()`:
 
 | Group | Settings |
 |---|---|
@@ -302,10 +302,10 @@ constructors of the records, which change when a setting is added. Their methods
 [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an example: the program of this repository, which
 reads the settings from the stack configuration.
 
-Whether the application has a database has no default: give the builder of `FunctionsAppArgs` either a `Database`,
-`database(database())` for the defaults, or `noDatabase()` for an application without one (see
-[An application without a database](#an-application-without-a-database)), or `build()` fails. The component's
-`databaseServer()` and `databaseName()` are empty without a database.
+Unlike the stack configuration, the component gives an application no database unless the builder of
+`FunctionsAppArgs` is given one, `database(database())` for the defaults (see
+[An application without a database](#an-application-without-a-database)). The component's `databaseServer()` and
+`databaseName()` are empty without a database.
 
 ```java
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;

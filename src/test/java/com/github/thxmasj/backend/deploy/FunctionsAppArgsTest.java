@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 public class FunctionsAppArgsTest {
 
   @Test
-  void everySettingButTheImageAndTheDatabaseHasTheDefaultOfTheStackConfiguration() {
+  void aGivenDatabaseHasTheDefaultsOfTheStackConfiguration() {
     FunctionsAppArgs args = functionsAppArgs("demo").database(database()).build();
 
     assertThat(args.image()).isEqualTo("demo");
@@ -33,19 +33,11 @@ public class FunctionsAppArgsTest {
   }
 
   @Test
-  void whetherTheApplicationHasADatabaseIsSetExplicitly() {
-    assertThatThrownBy(() -> functionsAppArgs("demo").build())
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("noDatabase()");
+  void anApplicationHasNoDatabaseUnlessOneIsGiven() {
+    assertThat(functionsAppArgs("demo").build().database()).isNull();
+    assertThat(functionsAppArgs("demo").database(database()).build().database()).isNotNull();
     assertThatThrownBy(() -> functionsAppArgs("demo").database((FunctionsAppArgs.Database) null))
         .isInstanceOf(NullPointerException.class);
-  }
-
-  @Test
-  void anApplicationWithoutADatabaseHasNone() {
-    assertThat(functionsAppArgs("demo").noDatabase().build().database()).isNull();
-    assertThat(functionsAppArgs("demo").database(database()).noDatabase().build().database()).isNull();
-    assertThat(functionsAppArgs("demo").noDatabase().database(database()).build().database()).isNotNull();
   }
 
   @Test

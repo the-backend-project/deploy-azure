@@ -7,12 +7,11 @@ import java.util.Map;
 import java.util.Objects;
 
 /// What to deploy, and how, in groups of settings. Build it with [#functionsAppArgs(String)], which has a default for
-/// every setting but the image and whether the application has a database, which is set with
-/// [Builder#database(Database.Builder)] or [Builder#noDatabase()]. The builders of the groups,
-/// [Environment#environment()], [Database#database()], [Scale#scale()], [Alerts#alerts()] and [Functions#functions()],
-/// have a default for every setting. The constructors of the records take every component, so they change when a
-/// setting is added, while the builders don't. The methods starting the builders are named after what they build, to be
-/// imported statically:
+/// every setting but the image: an application has no database unless one is given with
+/// [Builder#database(Database.Builder)]. The builders of the groups, [Environment#environment()],
+/// [Database#database()], [Scale#scale()], [Alerts#alerts()] and [Functions#functions()], have a default for every
+/// setting. The constructors of the records take every component, so they change when a setting is added, while the
+/// builders don't. The methods starting the builders are named after what they build, to be imported statically:
 ///
 /// ```java
 /// functionsAppArgs("hello-world-api")
@@ -48,7 +47,7 @@ public record FunctionsAppArgs(
     Objects.requireNonNull(functions, "functions");
   }
 
-  /// A builder of the arguments, with the defaults of every setting but the image and the database
+  /// A builder of the arguments, with the defaults of every setting but the image
   ///
   /// @param image local container image of the application, see [#image()]
   public static Builder functionsAppArgs(String image) {
@@ -60,7 +59,6 @@ public record FunctionsAppArgs(
     private final String image;
     private Environment environment = Environment.environment().build();
     private Database database;
-    private boolean databaseSet;
     private Scale scale = Scale.scale().build();
     private Alerts alerts = Alerts.alerts().build();
     private Functions functions = Functions.functions().build();
@@ -81,24 +79,17 @@ public record FunctionsAppArgs(
       return environment(environment.build());
     }
 
-    /// See [FunctionsAppArgs#database()]. This or [#noDatabase()] must be set: there is no default.
+    /// See [FunctionsAppArgs#database()]. Default none: an application without a database has no database server,
+    /// database, managed identities for it, container registry or migrate admin process, and no `DATABASE_*`
+    /// environment variables.
     public Builder database(Database database) {
       this.database = Objects.requireNonNull(database, "database");
-      this.databaseSet = true;
       return this;
     }
 
     /// See [FunctionsAppArgs#database()]
     public Builder database(Database.Builder database) {
       return database(database.build());
-    }
-
-    /// An application without a database: no database server, database, managed identities for it, container registry
-    /// or migrate admin process, and no `DATABASE_*` environment variables. This or [#database(Database)] must be set.
-    public Builder noDatabase() {
-      this.database = null;
-      this.databaseSet = true;
-      return this;
     }
 
     /// See [FunctionsAppArgs#scale()]. Default those of [Scale#scale()].
@@ -140,10 +131,7 @@ public record FunctionsAppArgs(
       return this;
     }
 
-    /// @throws IllegalStateException if neither [#database(Database)] nor [#noDatabase()] was set
     public FunctionsAppArgs build() {
-      if (!databaseSet)
-        throw new IllegalStateException("Set the database, or noDatabase() for an application without one");
       return new FunctionsAppArgs(image, environment, database, scale, alerts, functions, workDirectory);
     }
 
