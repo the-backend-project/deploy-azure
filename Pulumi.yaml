@@ -75,6 +75,28 @@ config:
     type: integer
     default: 15
     description: Minutes between the evaluations of the alerts on events, e.g. 1, 5, 10 or 15, or 0 for no alerts
+  eventHubs:
+    type: array
+    items:
+      type: string
+    default: []
+    description: Event hubs (Kafka topics) of an Event Hubs namespace this stack creates, which the application connects to
+  eventHubsNamespace:
+    type: string
+    default: ""
+    description: Resource id of the Event Hubs namespace of another stack, which the application connects to
+  eventHubsPartitionCount:
+    type: integer
+    default: 1
+    description: Partitions of each of the event hubs, 1 to 32, which can't be changed once created
+  kafkaBootstrapServersEnvironment:
+    type: string
+    default: ""
+    description: Environment variable set to the Kafka endpoint of the Event Hubs namespace, e.g. KAFKA_BOOTSTRAP_SERVERS
+  kafkaSaslJaasConfigEnvironment:
+    type: string
+    default: ""
+    description: Environment variable set to the sasl.jaas.config with the connection string, e.g. KAFKA_SASL_JAAS_CONFIG
   deployerIp:
     type: string
     default: ""

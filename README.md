@@ -29,6 +29,8 @@ All resources are created in a resource group of their own:
 - Alert rules in Azure Monitor on the events the application writes for [monitoring](https://the-backend-project.github.io/backend/monitoring/#on-azure), one for
   each of the severities warning, error and critical, and an action group which sends the alerts by email, if there
   are addresses to send them to.
+- Optionally, an Event Hubs namespace with event hubs, which the application produces records to and consumes records
+  from with the Kafka protocol, in a resource group of its own. See [Kafka on Event Hubs](#kafka-on-event-hubs).
 
 Deploying then runs three steps:
 
@@ -67,7 +69,8 @@ linked with, and a launcher script which passes the port the Functions host choo
 
   ```shell
   for namespace in Microsoft.Sql Microsoft.Web Microsoft.Storage Microsoft.ManagedIdentity \
-      Microsoft.ContainerRegistry Microsoft.ContainerInstance Microsoft.OperationalInsights Microsoft.Insights; do
+      Microsoft.ContainerRegistry Microsoft.ContainerInstance Microsoft.OperationalInsights Microsoft.Insights \
+      Microsoft.EventHub; do
     az provider register --namespace "$namespace" --wait
   done
   ```
@@ -181,6 +184,61 @@ Other environment variables are set with `environment`, secret ones with `secret
 hold the URL of the application with `urlEnvironment`. Use one stack per application and environment, and pick a
 `name` for each, as names of Azure SQL servers and function apps must be globally unique. Pulumi adds a random suffix.
 
+## Kafka on Event Hubs
+
+An application using the Kafka transport of [transport-kafka](https://github.com/the-backend-project/transport-kafka)
+runs against Kafka locally, and against [Azure Event Hubs](https://learn.microsoft.com/azure/event-hubs/azure-event-hubs-kafka-overview)
+when deployed: Event Hubs speaks the Kafka protocol, and its event hubs are the topics. The deployment provisions it
+as an option:
+
+- **The namespace.** `eventHubs` names the event hubs of a namespace which the stack creates, in a resource group of its
+  own, and exports as `eventHubsNamespace`, its resource id. The namespace is of the Standard tier, the lowest with the
+  Kafka endpoint, with one throughput unit. Several applications share a namespace, e.g. one which produces records and
+  one which consumes them: the stack of one creates it, and the stacks of the others set `eventHubsNamespace` to its
+  resource id instead.
+- **The connection.** Each application gets an authorization rule of its own on the namespace, which may send and
+  listen, and connects with its connection string. The deployment sets the environment variables named in
+  `kafkaBootstrapServersEnvironment` to the Kafka endpoint, `<namespace>.servicebus.windows.net:9093`, and
+  `kafkaSaslJaasConfigEnvironment` to the `sasl.jaas.config` of the Kafka clients, which holds the connection string
+  and is a secret. Which variables an application reads its Kafka settings from is its own, so they are named in the
+  configuration. Set the constant ones, `security.protocol` `SASL_SSL` and `sasl.mechanism` `PLAIN`, in `environment`.
+- **Consuming.** A function app scales to zero, and a consumer polling Kafka stops with it. There the Functions host
+  consumes, with a Kafka trigger, and sends the records to the application as a `POST` to the trigger's function, which
+  `KafkaTriggerFilter` of transport-kafka answers. `kafkaTriggers` lists the functions, each with the event hub it
+  consumes and its consumer group, which defaults to the function's name. Their names are given to the filter, as in
+  `KafkaTriggerFilter.of(stateMachine, inbox).function("orders")`.
+
+The deployment generates what transport-kafka's
+[README](https://github.com/the-backend-project/transport-kafka#records-delivered-by-the-azure-functions-host) asks
+of the host. Each trigger is a function of its own in the package, with a `function.json` which consumes in batches
+with `"dataType": "string"` and retries a failed invocation without end, with a backoff of up to a minute. `host.json`
+gets the extension bundle 4.x, with the Kafka extension, and `commitOnFailure` turned off with `maxRetries` `-1`, so
+that the host doesn't commit the offsets of an invocation which failed, which would lose its records.
+
+For example, with an application which reads `KAFKA_*` variables as the properties of its Kafka clients, as the apps
+of [ncpeh-demo](https://github.com/the-backend-project/ncpeh-demo) do, the stack of the producer creates the namespace:
+
+```shell
+pulumi config set --path 'eventHubs[0]' ncpeh.disclosures
+pulumi config set kafkaBootstrapServersEnvironment KAFKA_BOOTSTRAP_SERVERS
+pulumi config set kafkaSaslJaasConfigEnvironment KAFKA_SASL_JAAS_CONFIG
+pulumi config set --path environment.KAFKA_SECURITY_PROTOCOL SASL_SSL
+pulumi config set --path environment.KAFKA_SASL_MECHANISM PLAIN
+pulumi up
+```
+
+and the stack of the consumer, here in the same project, connects to it with a trigger:
+
+```shell
+pulumi config set eventHubsNamespace "$(pulumi stack output eventHubsNamespace --stack <producer stack>)"
+pulumi config set --path 'kafkaTriggers[0].function' disclosures
+pulumi config set --path 'kafkaTriggers[0].topic' ncpeh.disclosures
+pulumi config set --path 'kafkaTriggers[0].consumerGroup' ncpeh-portal
+pulumi up
+```
+
+The stack which created the namespace must be destroyed last, as destroying it deletes the namespace and its records.
+
 ## Using the component
 
 A Pulumi program of your own can use the `FunctionsApp` component directly, for example to deploy several applications
@@ -203,13 +261,60 @@ repository:
 </dependency>
 ```
 
-The component takes a name, which its resources are named after, and `FunctionsAppArgs`, which has the settings of
-[Configuration](#configuration) as fields. [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an
-example: the program of this repository, which reads them from the stack configuration.
+The component takes a name, which its resources are named after, and `FunctionsAppArgs`, built with
+`FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image has a default, the same as in
+[Configuration](#configuration), and the settings are in groups, each a record with a builder of its own, which a
+static method named after the group starts, e.g. `FunctionsAppArgs.Database.database()`:
+
+| Group | Settings |
+|---|---|
+| `FunctionsAppArgs` | `image`, `migrateArgs`, `workDirectory` |
+| `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration |
+| `Database` | `role`, `schema`, `collation`, `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `administrator`, `deployerIp` |
+| `Scale` | `instanceMemory`, `maximumInstanceCount` |
+| `Alerts` | `emails`, `frequency` |
+| `Functions` | `definitions`, `hostExtensions` |
+
+A group given to the builder replaces the group's defaults, so build it with its builder, which keeps the defaults of
+what isn't set; the builder of `FunctionsAppArgs` takes the group's builder too. Use the builders rather than the
+constructors of the records, which change when a setting is added. Their methods are meant to be imported statically:
+[Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an example: the program of this repository, which
+reads the settings from the stack configuration.
 
 ```java
-var app = new FunctionsApp("hello-world", new FunctionsAppArgs(...), ComponentResourceOptions.Empty);
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
+
+var app = new FunctionsApp("hello-world", functionsAppArgs("hello-world-api")
+    .database(database().autoPauseDelay(-1))
+    .alerts(alerts().emails(List.of("ops@example.com")))
+    .build(), ComponentResourceOptions.Empty);
 ctx.export("url", app.url());
+```
+
+`FunctionsApp` knows nothing of Event Hubs or Kafka. It takes other functions than the one proxying HTTP requests,
+such as those with a trigger of a message broker, in `Functions`: `FunctionDefinition`s, each a name and its
+`function.json`, and the settings of the extensions of the host they use. The app settings they refer to are set in the
+`secrets` of `Environment`, along with the application's own.
+
+Event Hubs is added by components of its own, which `Main` combines with `FunctionsApp`:
+
+- `EventHubs` creates a namespace with event hubs. A program deploying several applications creates it once.
+- `EventHubsAccess` gives an application access to the namespace, by its `namespaceId()`: an authorization rule of its
+  own, with `bootstrapServers()` and `saslJaasConfig()` for the application's Kafka clients, and `triggerEnvironment()`
+  for its Kafka triggers.
+- `KafkaTrigger.definition()` is the function of a Kafka trigger, and `KafkaTrigger.HOST_EXTENSIONS` the settings of the
+  host it needs.
+
+```java
+var access = new EventHubsAccess("portal", eventHubs.namespaceId(), ComponentResourceOptions.Empty);
+var trigger = new KafkaTrigger("disclosures", "ncpeh.disclosures", "ncpeh-portal");
+var args = functionsAppArgs("ncpeh-portal")
+    // and the application's own KAFKA_* variables in the secrets, if it has Kafka clients
+    .environment(environment().secrets(access.triggerEnvironment()))
+    .functions(functions().definitions(List.of(trigger.definition())).hostExtensions(KafkaTrigger.HOST_EXTENSIONS))
+    .build();
 ```
 
 `ProvisionDatabase` runs on the deploying machine in a JVM of its own, with the class path of the program, so the
@@ -320,6 +425,12 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 | `maximumInstanceCount` | `10` | Maximum number of instances the function app scales out to |
 | `alertEmails` | `[]` | Email addresses notified of the [alerts](https://the-backend-project.github.io/backend/monitoring/#alerts) on events of severity warning, error and critical. With none, the alerts are seen in Azure Monitor only. |
 | `alertFrequency` | `15` | Minutes between the evaluations of the alerts, e.g. 1, 5, 10 or 15, or `0` for no alerts. The frequent ones [cost](https://the-backend-project.github.io/backend/monitoring/#costs) more. |
+| `eventHubs` | `[]` | Event hubs, the Kafka topics, of an Event Hubs namespace which the stack creates and the application connects to. See [Kafka on Event Hubs](#kafka-on-event-hubs). |
+| `eventHubsNamespace` | | Resource id of the Event Hubs namespace of another stack, its output `eventHubsNamespace`, which the application connects to |
+| `eventHubsPartitionCount` | `1` | Partitions of each of the event hubs, 1 to 32, which the Standard tier can't change once an event hub is created |
+| `kafkaBootstrapServersEnvironment` | | Environment variable set to the Kafka endpoint of the namespace, the `bootstrap.servers` of the application's Kafka clients |
+| `kafkaSaslJaasConfigEnvironment` | | Environment variable set to the `sasl.jaas.config` of the application's Kafka clients, with the connection string. It is an app setting, and secret in the stack state. |
+| `kafkaTriggers` | `[]` | Functions whose Kafka triggers deliver the records of an event hub to the application, each with `function`, `topic` and `consumerGroup`, which defaults to the function's name |
 | `deployerIp` | Looked up | Public IP address of the deploying machine, let through the database firewall |
 
 Structured values are set with `--path`, for example `pulumi config set --path 'environment.DATABASE_POOL_SIZE' 5`
@@ -376,6 +487,20 @@ az monitor app-insights query \
   includes 10 GB of storage. Each deployment of a new image
   pushes it to the registry, and nothing deletes the old ones. Delete them with `az acr repository delete` if the
   storage runs out.
+- **Event Hubs costs.** Like the registry, an Event Hubs namespace of the Standard tier has a fixed hourly price for its
+  throughput unit, see [the pricing of Event Hubs](https://azure.microsoft.com/pricing/details/event-hubs/). The Basic
+  tier, which is cheaper, has no Kafka endpoint.
+- **Event Hubs is accessed with a connection string.** Applications and the Kafka triggers authenticate with the key of
+  an authorization rule, which is an app setting, rather than with the managed identity as the database does. The Kafka
+  trigger of the Functions host takes OAuth tokens only from an OIDC token endpoint with a client id and secret, not
+  from a managed identity, and Kafka's own clients would need a login callback handler for managed identity tokens,
+  which the apps don't have yet
+  ([transport-kafka#7](https://github.com/the-backend-project/transport-kafka/issues/7)). The SASL settings aren't tested in a native image by transport-kafka, and may need more
+  reachability metadata.
+- **The Kafka triggers haven't run in Azure yet.** The functions and settings are generated as transport-kafka and the
+  Kafka extension describe them, and checked by the tests, but not yet deployed with an application which uses them.
+  Check after deploying one that the host still proxies the application's HTTP requests, now that the package has
+  functions of its own, and that the records reach it.
 - **Stacks deployed with SQL authentication may lose their database.** Earlier versions of the deployment created the
   server with a SQL administrator and password. Deploying such a stack again switches the server to Entra
   authentication only, which may make Pulumi replace the server, and with it the database. This has not been tried.

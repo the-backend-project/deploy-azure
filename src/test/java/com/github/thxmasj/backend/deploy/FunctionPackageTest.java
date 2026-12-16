@@ -3,6 +3,8 @@ package com.github.thxmasj.backend.deploy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.FileSystem;
@@ -64,6 +66,75 @@ public class FunctionPackageTest {
   }
 
   @Test
+  void withoutKafkaTriggersTheHostHasNoExtensions() throws IOException {
+    Path rootfs = rootfs("demo");
+    FunctionPackage functionPackage = FunctionPackage.build(rootfs, List.of("/demo"), dir.resolve("package.zip"));
+    try (FileSystem zip = open(functionPackage.file())) {
+      JsonObject host = json(zip, "host.json");
+      assertThat(host.has("extensionBundle")).isFalse();
+      assertThat(host.getAsJsonObject("extensions").keySet()).containsExactly("http");
+      assertThat(host.getAsJsonObject("customHandler").get("enableProxyingHttpRequest").getAsBoolean()).isTrue();
+    }
+  }
+
+  @Test
+  void otherFunctionsAreAddedWithTheSettingsOfTheirExtensions() throws IOException {
+    Path rootfs = rootfs("demo");
+    String functionJson = """
+        {
+          "bindings": [{"type": "queueTrigger", "direction": "in", "name": "message", "queueName": "orders"}]
+        }
+        """;
+    FunctionPackage functionPackage = FunctionPackage.build(
+        rootfs,
+        List.of("/demo"),
+        List.of(new FunctionDefinition("orders", functionJson), new FunctionDefinition("refunds", functionJson)),
+        Map.of("queues", "{\n  \"batchSize\": 1\n}", "kafka", "{\"maxRetries\": -1}"),
+        dir.resolve("package.zip")
+    );
+    try (FileSystem zip = open(functionPackage.file())) {
+      assertThat(Files.readString(zip.getPath("orders/function.json"))).isEqualTo(functionJson);
+      assertThat(Files.readString(zip.getPath("refunds/function.json"))).isEqualTo(functionJson);
+      JsonObject host = json(zip, "host.json");
+      assertThat(host.getAsJsonObject("extensionBundle").get("id").getAsString())
+          .isEqualTo("Microsoft.Azure.Functions.ExtensionBundle");
+      assertThat(host.getAsJsonObject("extensionBundle").get("version").getAsString()).isEqualTo("[4.0.0, 5.0.0)");
+      JsonObject extensions = host.getAsJsonObject("extensions");
+      assertThat(extensions.keySet()).containsExactly("http", "kafka", "queues");
+      assertThat(extensions.getAsJsonObject("queues").get("batchSize").getAsInt()).isEqualTo(1);
+      assertThat(extensions.getAsJsonObject("kafka").get("maxRetries").getAsInt()).isEqualTo(-1);
+      assertThat(extensions.getAsJsonObject("http").get("routePrefix").getAsString()).isEmpty();
+      assertThat(host.getAsJsonObject("customHandler").get("enableProxyingHttpRequest").getAsBoolean()).isTrue();
+    }
+  }
+
+  @Test
+  void aFunctionMustNotBeNamedAfterAFileOfTheImage() throws IOException {
+    Path rootfs = rootfs("demo", "orders/data");
+    assertThatThrownBy(() -> FunctionPackage.build(rootfs, List.of("/demo"),
+        List.of(new FunctionDefinition("orders", "{}")), Map.of(), dir.resolve("package.zip")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("orders");
+  }
+
+  @Test
+  void functionsMustHaveNamesOfTheirOwn() throws IOException {
+    Path rootfs = rootfs("demo");
+    assertThatThrownBy(() -> FunctionPackage.build(rootfs, List.of("/demo"),
+        List.of(new FunctionDefinition("orders", "{}"), new FunctionDefinition("Orders", "{}")), Map.of(),
+        dir.resolve("package.zip")))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void theHttpExtensionIsTheDeployments() throws IOException {
+    Path rootfs = rootfs("demo");
+    assertThatThrownBy(() -> FunctionPackage.build(rootfs, List.of("/demo"), List.of(),
+        Map.of("http", "{}"), dir.resolve("package.zip")))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void entryPointMustBeAbsolute() throws IOException {
     Path rootfs = rootfs("demo");
     assertThatThrownBy(() -> FunctionPackage.build(rootfs, List.of("demo"), dir.resolve("package.zip")))
@@ -83,6 +154,10 @@ public class FunctionPackageTest {
 
   private static String permissions(FileSystem zip, String path) throws IOException {
     return PosixFilePermissions.toString(Files.getPosixFilePermissions(zip.getPath(path)));
+  }
+
+  private static JsonObject json(FileSystem zip, String path) throws IOException {
+    return JsonParser.parseString(Files.readString(zip.getPath(path))).getAsJsonObject();
   }
 
   private static FileSystem open(Path zip) throws IOException {

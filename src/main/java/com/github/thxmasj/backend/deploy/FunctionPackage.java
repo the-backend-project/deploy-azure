@@ -19,10 +19,13 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -33,6 +36,9 @@ import java.util.stream.Stream;
 /// The file system is that of an image built from `scratch` like those of the apps, with an executable linked statically, or
 /// dynamically against a C library which is packaged with it. The Functions host provides a C library too, but not
 /// necessarily the version the executable was built with, so the packaged dynamic loader is used if there is one.
+///
+/// Other functions, see [FunctionDefinition], are added with their `function.json`, along with the settings of the
+/// host's extensions which they use. The host then gets the extensions from the extension bundle.
 ///
 /// The package is reproducible: building it twice from the same file system gives identical bytes.
 public record FunctionPackage(Path file, String sha256) {
@@ -45,8 +51,36 @@ public record FunctionPackage(Path file, String sha256) {
   /// @param command the entry point and arguments of the image, with an absolute path to the executable
   /// @param file where to write the package
   public static FunctionPackage build(Path rootfs, List<String> command, Path file) {
+    return build(rootfs, command, List.of(), Map.of(), file);
+  }
+
+  /// @param rootfs the file system of the image
+  /// @param command the entry point and arguments of the image, with an absolute path to the executable
+  /// @param functions the other functions, whose names must not be those of files or directories at the root of the
+  ///     file system
+  /// @param hostExtensions settings of the host's extensions, as JSON objects by the name of the extension, which go
+  ///     under `extensions` in `host.json`
+  /// @param file where to write the package
+  public static FunctionPackage build(
+      Path rootfs,
+      List<String> command,
+      List<FunctionDefinition> functions,
+      Map<String, String> hostExtensions,
+      Path file
+  ) {
     if (command.isEmpty() || !command.getFirst().startsWith("/"))
       throw new IllegalArgumentException("The image must have an entry point with an absolute path, not " + command);
+    Set<String> names = new HashSet<>();
+    for (FunctionDefinition function : functions) {
+      if (!names.add(function.name().toLowerCase(Locale.ROOT)))
+        throw new IllegalArgumentException("Two functions are named " + function.name());
+      if (Files.exists(rootfs.resolve(function.name())) || function.name().equals(LAUNCHER))
+        throw new IllegalArgumentException("The function name " + function.name()
+            + " is that of a file in the image or the package");
+    }
+    for (String extension : hostExtensions.keySet())
+      if (!extension.matches("[A-Za-z][A-Za-z0-9]*") || extension.equals("http"))
+        throw new IllegalArgumentException("Not the name of an extension the deployment doesn't set: " + extension);
     try {
       Files.createDirectories(file.toAbsolutePath().getParent());
       Files.deleteIfExists(file);
@@ -61,8 +95,10 @@ public record FunctionPackage(Path file, String sha256) {
         for (Path source : files)
           write(zip, rootfs.relativize(source).toString(), Files.readAllBytes(source),
               Files.getPosixFilePermissions(source));
-        write(zip, "host.json", hostJson().getBytes(UTF_8), Set.of());
+        write(zip, "host.json", hostJson(!functions.isEmpty(), hostExtensions).getBytes(UTF_8), Set.of());
         write(zip, LAUNCHER, launcher(rootfs, command).getBytes(UTF_8), Set.of());
+        for (FunctionDefinition function : functions)
+          write(zip, function.name() + "/function.json", function.functionJson().getBytes(UTF_8), Set.of());
         try (Stream<Path> directories = Files.walk(zip.getPath("/"))) {
           for (Path directory : directories.filter(p -> p.getNameCount() > 0 && Files.isDirectory(p)).toList())
             setTimes(directory);
@@ -101,11 +137,23 @@ public record FunctionPackage(Path file, String sha256) {
   /// samples the telemetry of an instance sending more than 20 items a second, which does not take many requests.
   /// Traces are excluded from the sampling, as it would drop the lines of the events which are to raise alerts (see
   /// [EventAlert]) along with the other lines.
-  static String hostJson() {
+  ///
+  /// With other functions, the host gets the extensions of their triggers and bindings from the extension bundle 4.x,
+  /// and the settings of the extensions in `hostExtensions`, sorted by name.
+  static String hostJson(boolean bundle, Map<String, String> hostExtensions) {
+    String extensionBundle = bundle ? """
+          "extensionBundle": {
+            "id": "Microsoft.Azure.Functions.ExtensionBundle",
+            "version": "[4.0.0, 5.0.0)"
+          },
+        """ : "";
+    String extensions = new TreeMap<>(hostExtensions).entrySet().stream()
+        .map(e -> ",\n    \"" + e.getKey() + "\": " + e.getValue().strip().replace("\n", "\n    "))
+        .collect(joining());
     return """
         {
           "version": "2.0",
-          "logging": {
+        %s  "logging": {
             "applicationInsights": {
               "samplingSettings": {
                 "excludedTypes": "Trace"
@@ -115,7 +163,7 @@ public record FunctionPackage(Path file, String sha256) {
           "extensions": {
             "http": {
               "routePrefix": ""
-            }
+            }%s
           },
           "customHandler": {
             "description": {
@@ -129,7 +177,7 @@ public record FunctionPackage(Path file, String sha256) {
             }
           }
         }
-        """.formatted(LAUNCHER);
+        """.formatted(extensionBundle, extensions, LAUNCHER);
   }
 
   /// The Functions host tells the custom handler which port to listen on in `FUNCTIONS_CUSTOMHANDLER_PORT`, while the

@@ -76,6 +76,11 @@ import com.pulumi.resources.ComponentResourceOptions;
 import com.pulumi.resources.CustomResourceOptions;
 import com.pulumi.resources.Resource;
 import java.io.File;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -100,7 +105,7 @@ import java.util.stream.Stream;
 /// Each step runs again when its inputs change, for example the image for the last two steps.
 ///
 /// The database server allows Microsoft Entra authentication only. Its administrator is the principal the Azure CLI is
-/// logged in as, see [FunctionsAppArgs#databaseAdministrator()], and the first step logs in with its access token. The
+/// logged in as, see [FunctionsAppArgs.Database#administrator()], and the first step logs in with its access token. The
 /// application and the migrate admin process log in as user-assigned managed identities of their own, which have users
 /// in the database. The migrate admin process may only create schemas and tables, so code from the image never runs
 /// with the rights of the administrator.
@@ -150,12 +155,19 @@ public class FunctionsApp extends ComponentResource {
     if (!name.matches("[a-z][a-z0-9-]{0,39}"))
       throw new IllegalArgumentException("Name must be lower case letters, digits and hyphens, but is " + name);
 
+    FunctionsAppArgs.Database db = args.database();
+    FunctionsAppArgs.Environment environmentArgs = args.environment();
+    Path workDirectory = args.workDirectory() != null ? args.workDirectory() : Path.of("target", "azure", name);
+    String deployerIp = db.deployerIp() != null ? db.deployerIp() : publicIp();
+
     ContainerImage image = ContainerImage.inspect(args.image());
-    Path imageDirectory = args.workDirectory().resolve(image.id().replace("sha256:", "").substring(0, 12));
+    Path imageDirectory = workDirectory.resolve(image.id().replace("sha256:", "").substring(0, 12));
     image.export(imageDirectory.resolve("rootfs"));
     FunctionPackage functionPackage = FunctionPackage.build(
         imageDirectory.resolve("rootfs"),
         image.command(),
+        args.functions().definitions(),
+        args.functions().hostExtensions(),
         imageDirectory.resolve("package.zip")
     );
 
@@ -178,7 +190,9 @@ public class FunctionsApp extends ComponentResource {
     var identity = new UserAssignedIdentity(name, UserAssignedIdentityArgs.builder()
         .resourceGroupName(group.name())
         .build(), child());
-    DatabaseAdministrator administrator = args.databaseAdministrator();
+    DatabaseAdministrator administrator = db.administrator() != null
+        ? db.administrator()
+        : DatabaseAdministrator.azureCli();
     var server = new Server(name, ServerArgs.builder()
         .resourceGroupName(group.name())
         .version("12.0")
@@ -200,13 +214,13 @@ public class FunctionsApp extends ComponentResource {
             .name("GP_S_Gen5")
             .tier("GeneralPurpose")
             .family("Gen5")
-            .capacity(args.databaseMaxCapacity())
+            .capacity(db.maxCapacity())
             .build())
-        .minCapacity(args.databaseMinCapacity())
-        .autoPauseDelay(args.databaseAutoPauseDelay())
-        .collation(args.databaseCollation())
+        .minCapacity(db.minCapacity())
+        .autoPauseDelay(db.autoPauseDelay())
+        .collation(db.collation())
         .requestedBackupStorageRedundancy("Local");
-    if (args.databaseUseFreeLimit())
+    if (db.useFreeLimit())
       databaseArgs.useFreeLimit(true).freeLimitExhaustionBehavior(FreeLimitExhaustionBehavior.AutoPause);
     var database = new Database(name, databaseArgs.build(), child());
     // The start and end address 0.0.0.0 allows connections from Azure services, like the function app
@@ -219,17 +233,17 @@ public class FunctionsApp extends ComponentResource {
     var allowDeployer = new FirewallRule(name + "-deployer", FirewallRuleArgs.builder()
         .resourceGroupName(group.name())
         .serverName(server.name())
-        .startIpAddress(args.deployerIp())
-        .endIpAddress(args.deployerIp())
+        .startIpAddress(deployerIp)
+        .endIpAddress(deployerIp)
         .build(), child());
 
     Map<String, Output<String>> databaseEnvironment = new LinkedHashMap<>();
     databaseEnvironment.put("DATABASE_HOST", server.fullyQualifiedDomainName());
     databaseEnvironment.put("DATABASE_NAME", database.name());
-    if (args.databaseSchema() != null)
-      databaseEnvironment.put("DATABASE_SCHEMA", Output.of(args.databaseSchema()));
-    args.environment().forEach((key, value) -> databaseEnvironment.put(key, Output.of(value)));
-    args.urlEnvironment().forEach(key -> databaseEnvironment.put(key, Output.format("https://%s", appHostName)));
+    if (db.schema() != null)
+      databaseEnvironment.put("DATABASE_SCHEMA", Output.of(db.schema()));
+    environmentArgs.variables().forEach((key, value) -> databaseEnvironment.put(key, Output.of(value)));
+    environmentArgs.urlVariables().forEach(key -> databaseEnvironment.put(key, Output.format("https://%s", appHostName)));
 
     // The identity the migrate admin process logs in to the database as, and pulls the image from the registry as.
     // The deploying machine can't get tokens for a managed identity, so the migrate admin process runs in Azure.
@@ -244,7 +258,7 @@ public class FunctionsApp extends ComponentResource {
             "DATABASE_NAME", database.name(),
             "DATABASE_USER", Output.of(DATABASE_USER),
             "DATABASE_CLIENT_ID", identity.clientId(),
-            "DATABASE_ROLE", Output.of(args.databaseRole()),
+            "DATABASE_ROLE", Output.of(db.role()),
             "DATABASE_MIGRATION_USER", Output.of(DATABASE_MIGRATION_USER),
             "DATABASE_MIGRATION_CLIENT_ID", migrateIdentity.clientId()
         )))
@@ -277,7 +291,7 @@ public class FunctionsApp extends ComponentResource {
     Map<String, Output<String>> migrateEnvironment = new LinkedHashMap<>(databaseEnvironment);
     migrateEnvironment.put("DATABASE_AUTHENTICATION", Output.of("ActiveDirectoryManagedIdentity"));
     migrateEnvironment.put("DATABASE_USER", migrateIdentity.clientId());
-    migrateEnvironment.put("DATABASE_ROLE", Output.of(args.databaseRole()));
+    migrateEnvironment.put("DATABASE_ROLE", Output.of(db.role()));
     // Runs once, and is replaced, and so run again, when anything about it changes, such as the image. The command
     // replaces the entry point of the image, unlike the arguments of docker run.
     var migrateContainer = new ContainerGroup(name + "-migrate", ContainerGroupArgs.builder()
@@ -341,8 +355,8 @@ public class FunctionsApp extends ComponentResource {
         .applicationType(ApplicationType.Web)
         .workspaceResourceId(workspace.id())
         .build(), child());
-    if (args.alertFrequency() > 0)
-      EventAlert.createAll(name, group.name(), insights.id(), args.alertEmails(), args.alertFrequency(), child());
+    if (args.alerts().frequency() > 0)
+      EventAlert.createAll(name, group.name(), insights.id(), args.alerts().emails(), args.alerts().frequency(), child());
     var plan = new AppServicePlan(name, AppServicePlanArgs.builder()
         .resourceGroupName(group.name())
         .kind("functionapp")
@@ -357,7 +371,7 @@ public class FunctionsApp extends ComponentResource {
     settings.add(setting("DATABASE_AUTHENTICATION", Output.of("ActiveDirectoryManagedIdentity")));
     settings.add(setting("DATABASE_USER", identity.clientId()));
 
-    Output<List<NameValuePairArgs>> secretSettings = args.secretEnvironment().applyValue(e -> e.entrySet().stream()
+    Output<List<NameValuePairArgs>> secretSettings = environmentArgs.secrets().applyValue(e -> e.entrySet().stream()
         .map(s -> NameValuePairArgs.builder().name(s.getKey()).value(s.getValue()).build())
         .toList());
 
@@ -389,8 +403,8 @@ public class FunctionsApp extends ComponentResource {
                 .build())
             .runtime(FunctionsRuntimeArgs.builder().name(RuntimeName.Custom).version("1.0").build())
             .scaleAndConcurrency(FunctionsScaleAndConcurrencyArgs.builder()
-                .instanceMemoryMB(args.instanceMemory())
-                .maximumInstanceCount(args.maximumInstanceCount())
+                .instanceMemoryMB(args.scale().instanceMemory())
+                .maximumInstanceCount(args.scale().maximumInstanceCount())
                 .build())
             .build())
         .build(), child());
@@ -475,6 +489,24 @@ public class FunctionsApp extends ComponentResource {
     return command.stream()
         .map(a -> a.startsWith("$") ? "\"" + a + "\"" : "'" + a.replace("'", "'\\''") + "'")
         .collect(joining(" "));
+  }
+
+  /// The public IP address of the deploying machine
+  private static String publicIp() {
+    try (HttpClient client = HttpClient.newHttpClient()) {
+      HttpResponse<String> response = client.send(
+          HttpRequest.newBuilder(URI.create("https://api.ipify.org")).build(),
+          HttpResponse.BodyHandlers.ofString()
+      );
+      if (response.statusCode() != 200)
+        throw new IllegalStateException("Failed to look up public IP address: " + response.statusCode());
+      return response.body().strip();
+    } catch (IOException e) {
+      throw new IllegalStateException("Failed to look up public IP address, set deployerIp instead", e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
   }
 
   private static String javaExecutable() {
