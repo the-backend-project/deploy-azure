@@ -7,7 +7,7 @@ package com.github.thxmasj.backend.deploy;
 /// @param name name of the function, and the path the host posts its invocations to: a letter, then letters, digits,
 ///     `_` and `-`
 /// @param functionJson the function's `function.json`, with its bindings. App settings it refers to, as `%NAME%`, are
-///     set with [FunctionsAppArgs#environment()] or [FunctionsAppArgs#secretEnvironment()].
+///     set with [FunctionsAppArgs.Environment#variables()] or [FunctionsAppArgs.Environment#secrets()].
 public record FunctionDefinition(String name, String functionJson) {
 
   public FunctionDefinition {

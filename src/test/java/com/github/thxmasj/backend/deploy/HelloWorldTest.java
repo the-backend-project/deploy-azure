@@ -70,7 +70,7 @@ public class HelloWorldTest {
         migrate.addAll(List.of("--env", name + "=" + value)));
     migrate.add("--env=DATABASE_ROLE=" + env("HELLO_WORLD_ROLE"));
     migrate.add(image.id());
-    migrate.addAll(Main.DEFAULT_MIGRATE_ARGS);
+    migrate.addAll(FunctionsAppArgs.builder(IMAGE).build().migrateArgs());
     assertThat(run(migrate)).as("exit code of the migrate admin process").isZero();
 
     Path rootfs = dir.resolve("rootfs");

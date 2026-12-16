@@ -22,7 +22,7 @@ public record KafkaTrigger(String function, String topic, String consumerGroup) 
   /// The app setting with the connection string of Event Hubs, which the triggers authenticate with
   static final String CONNECTION_STRING_SETTING = "EVENTHUBS_CONNECTION_STRING";
 
-  /// The settings of the Kafka extension of the host, for [FunctionsAppArgs#hostExtensions()]. By default the host
+  /// The settings of the Kafka extension of the host, for [FunctionsAppArgs.Functions#hostExtensions()]. By default the host
   /// commits the offsets of an invocation which failed, and its records are lost. That is turned off, so that the host
   /// delivers the records again until the application has processed them, as `KafkaTriggerFilter` expects.
   /// `commitOnFailure` and `maxRetries` are settings of version 4.3.0 or later of the extension, in the extension
@@ -51,7 +51,7 @@ public record KafkaTrigger(String function, String topic, String consumerGroup) 
     return new KafkaTrigger(function, config.get("topic"), config.getOrDefault("consumerGroup", function));
   }
 
-  /// The function, for [FunctionsAppArgs#functions()]. It consumes from Event Hubs with SASL `PLAIN`, the user name
+  /// The function, for [FunctionsAppArgs.Functions#definitions()]. It consumes from Event Hubs with SASL `PLAIN`, the user name
   /// `$ConnectionString` and the connection string as the password. The host gives the application every record as
   /// JSON with its position, key and headers (`dataType` `string`), in batches (`cardinality` `MANY`), as
   /// `KafkaTriggerFilter` takes them. The host retries an invocation which failed without end, with a backoff of up to

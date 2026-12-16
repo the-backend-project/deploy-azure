@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
 /// The application gets an authorization rule of its own on the namespace, which may send and listen, so that its key
 /// can be revoked without affecting other applications. Its clients authenticate with SASL `PLAIN` and the rule's
 /// connection string. The application gets the settings in environment variables of its own choosing, through
-/// [FunctionsAppArgs#secretEnvironment()].
+/// [FunctionsAppArgs.Environment#secrets()].
 public final class EventHubsAccess extends ComponentResource {
 
   private static final Pattern NAMESPACE_ID = Pattern.compile(

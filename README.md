@@ -261,19 +261,36 @@ repository:
 </dependency>
 ```
 
-The component takes a name, which its resources are named after, and `FunctionsAppArgs`, which has the settings of
-[Configuration](#configuration) as fields, but for those of Event Hubs. [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an
-example: the program of this repository, which reads them from the stack configuration.
+The component takes a name, which its resources are named after, and `FunctionsAppArgs`, built with
+`FunctionsAppArgs.builder(image)`. Every setting but the image has a default, the same as in
+[Configuration](#configuration), and the settings are in groups, each a record with a builder of its own:
+
+| Group | Settings |
+|---|---|
+| `FunctionsAppArgs` | `image`, `migrateArgs`, `workDirectory` |
+| `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration |
+| `Database` | `role`, `schema`, `collation`, `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `administrator`, `deployerIp` |
+| `Scale` | `instanceMemory`, `maximumInstanceCount` |
+| `Alerts` | `emails`, `frequency` |
+| `Functions` | `definitions`, `hostExtensions` |
+
+A group given to the builder replaces the group's defaults, so build it with its builder, which keeps the defaults of
+what isn't set. Use the builders rather than the constructors of the records, which change when a setting is added.
+[Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an example: the program of this repository, which
+reads the settings from the stack configuration.
 
 ```java
-var app = new FunctionsApp("hello-world", new FunctionsAppArgs(...), ComponentResourceOptions.Empty);
+var app = new FunctionsApp("hello-world", FunctionsAppArgs.builder("hello-world-api")
+    .database(FunctionsAppArgs.Database.builder().autoPauseDelay(-1).build())
+    .alerts(FunctionsAppArgs.Alerts.builder().emails(List.of("ops@example.com")).build())
+    .build(), ComponentResourceOptions.Empty);
 ctx.export("url", app.url());
 ```
 
 `FunctionsApp` knows nothing of Event Hubs or Kafka. It takes other functions than the one proxying HTTP requests,
-such as those with a trigger of a message broker, as `FunctionDefinition`s in `functions`, each a name and its
-`function.json`, and the settings of the extensions of the host they use in `hostExtensions`. The app settings they
-refer to are set in `secretEnvironment`, along with the application's own.
+such as those with a trigger of a message broker, in `Functions`: `FunctionDefinition`s, each a name and its
+`function.json`, and the settings of the extensions of the host they use. The app settings they refer to are set in the
+`secrets` of `Environment`, along with the application's own.
 
 Event Hubs is added by components of its own, which `Main` combines with `FunctionsApp`:
 
@@ -287,13 +304,15 @@ Event Hubs is added by components of its own, which `Main` combines with `Functi
 ```java
 var access = new EventHubsAccess("portal", eventHubs.namespaceId(), ComponentResourceOptions.Empty);
 var trigger = new KafkaTrigger("disclosures", "ncpeh.disclosures", "ncpeh-portal");
-var args = new FunctionsAppArgs(
-    ...,
-    secretEnvironment, // with access.triggerEnvironment() and the application's KAFKA_* variables
-    ...,
-    List.of(trigger.definition()),
-    KafkaTrigger.HOST_EXTENSIONS,
-    ...);
+var args = FunctionsAppArgs.builder("ncpeh-portal")
+    .environment(FunctionsAppArgs.Environment.builder()
+        .secrets(access.triggerEnvironment()) // and the application's own KAFKA_* variables, if it has clients
+        .build())
+    .functions(FunctionsAppArgs.Functions.builder()
+        .definitions(List.of(trigger.definition()))
+        .hostExtensions(KafkaTrigger.HOST_EXTENSIONS)
+        .build())
+    .build();
 ```
 
 `ProvisionDatabase` runs on the deploying machine in a JVM of its own, with the class path of the program, so the

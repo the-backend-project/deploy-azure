@@ -6,11 +6,6 @@ import com.pulumi.Pulumi;
 import com.pulumi.core.Output;
 import com.pulumi.core.TypeShape;
 import com.pulumi.resources.ComponentResourceOptions;
-import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,9 +17,6 @@ import java.util.Optional;
 /// in `Pulumi.yaml`.
 public final class Main {
 
-  /// The arguments which run the migrate admin process of the apps, unless `migrateArgs` says otherwise
-  static final List<String> DEFAULT_MIGRATE_ARGS = List.of("migrate");
-
   private Main() {}
 
   public static void main(String[] args) {
@@ -35,37 +27,46 @@ public final class Main {
     Config config = ctx.config();
     String name = optional(config, "name").orElse(ctx.stackName());
     Kafka kafka = kafka(ctx, config, name);
-    var app = new FunctionsApp(
-        name,
-        new FunctionsAppArgs(
-            config.require("image"),
-            config.getObject("migrateArgs", TypeShape.list(String.class)).orElse(DEFAULT_MIGRATE_ARGS),
-            config.getObject("environment", TypeShape.map(String.class, String.class)).orElse(Map.of()),
-            merge(
-                config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
-                    .applyValue(e -> e.orElse(Map.of())),
-                kafka.environment()
-            ),
-            config.getObject("urlEnvironment", TypeShape.list(String.class)).orElse(List.of()),
-            config.get("databaseRole").orElse("App"),
-            optional(config, "databaseSchema").orElse(null),
-            config.get("databaseCollation").orElse("Norwegian_100_CS_AS_SC_UTF8"),
-            config.getDouble("databaseMinCapacity").orElse(0.5),
-            config.getInteger("databaseMaxCapacity").orElse(1),
-            config.getInteger("databaseAutoPauseDelay").orElse(60),
-            config.getBoolean("databaseUseFreeLimit").orElse(false),
-            config.getInteger("instanceMemory").orElse(512),
-            config.getInteger("maximumInstanceCount").orElse(10),
-            config.getObject("alertEmails", TypeShape.list(String.class)).orElse(List.of()),
-            config.getInteger("alertFrequency").orElse(15),
-            kafka.functions(),
-            kafka.hostExtensions(),
-            DatabaseAdministrator.azureCli(),
-            optional(config, "deployerIp").orElseGet(Main::publicIp),
-            Path.of("target", "azure", ctx.stackName())
-        ),
-        ComponentResourceOptions.Empty
-    );
+
+    var args = FunctionsAppArgs.builder(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
+    config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(args::migrateArgs);
+
+    var environment = FunctionsAppArgs.Environment.builder().secrets(merge(
+        config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
+            .applyValue(e -> e.orElse(Map.of())),
+        kafka.environment()
+    ));
+    config.getObject("environment", TypeShape.map(String.class, String.class)).ifPresent(environment::variables);
+    config.getObject("urlEnvironment", TypeShape.list(String.class)).ifPresent(environment::urlVariables);
+    args.environment(environment.build());
+
+    var database = FunctionsAppArgs.Database.builder();
+    config.get("databaseRole").ifPresent(database::role);
+    optional(config, "databaseSchema").ifPresent(database::schema);
+    config.get("databaseCollation").ifPresent(database::collation);
+    config.getDouble("databaseMinCapacity").ifPresent(database::minCapacity);
+    config.getInteger("databaseMaxCapacity").ifPresent(database::maxCapacity);
+    config.getInteger("databaseAutoPauseDelay").ifPresent(database::autoPauseDelay);
+    config.getBoolean("databaseUseFreeLimit").ifPresent(database::useFreeLimit);
+    optional(config, "deployerIp").ifPresent(database::deployerIp);
+    args.database(database.build());
+
+    var scale = FunctionsAppArgs.Scale.builder();
+    config.getInteger("instanceMemory").ifPresent(scale::instanceMemory);
+    config.getInteger("maximumInstanceCount").ifPresent(scale::maximumInstanceCount);
+    args.scale(scale.build());
+
+    var alerts = FunctionsAppArgs.Alerts.builder();
+    config.getObject("alertEmails", TypeShape.list(String.class)).ifPresent(alerts::emails);
+    config.getInteger("alertFrequency").ifPresent(alerts::frequency);
+    args.alerts(alerts.build());
+
+    args.functions(FunctionsAppArgs.Functions.builder()
+        .definitions(kafka.functions())
+        .hostExtensions(kafka.hostExtensions())
+        .build());
+
+    var app = new FunctionsApp(name, args.build(), ComponentResourceOptions.Empty);
     ctx.export("url", app.url());
     ctx.export("resourceGroupName", app.resourceGroupName());
     ctx.export("functionAppName", app.functionAppName());
@@ -142,23 +143,6 @@ public final class Main {
   /// default is required.
   private static Optional<String> optional(Config config, String key) {
     return config.get(key).filter(value -> !value.isBlank());
-  }
-
-  private static String publicIp() {
-    try (HttpClient client = HttpClient.newHttpClient()) {
-      HttpResponse<String> response = client.send(
-          HttpRequest.newBuilder(URI.create("https://api.ipify.org")).build(),
-          HttpResponse.BodyHandlers.ofString()
-      );
-      if (response.statusCode() != 200)
-        throw new IllegalStateException("Failed to look up public IP address: " + response.statusCode());
-      return response.body().strip();
-    } catch (IOException e) {
-      throw new IllegalStateException("Failed to look up public IP address, set deployerIp instead", e);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IllegalStateException(e);
-    }
   }
 
 }
