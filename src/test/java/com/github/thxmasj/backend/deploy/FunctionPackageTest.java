@@ -78,62 +78,59 @@ public class FunctionPackageTest {
   }
 
   @Test
-  void kafkaTriggersAreFunctionsConsumingFromEventHubs() throws IOException {
+  void otherFunctionsAreAddedWithTheSettingsOfTheirExtensions() throws IOException {
     Path rootfs = rootfs("demo");
+    String functionJson = """
+        {
+          "bindings": [{"type": "queueTrigger", "direction": "in", "name": "message", "queueName": "orders"}]
+        }
+        """;
     FunctionPackage functionPackage = FunctionPackage.build(
         rootfs,
         List.of("/demo"),
-        List.of(new KafkaTrigger("orders", "shop.orders", "shop"), new KafkaTrigger("payments", "payments", "shop")),
+        List.of(new FunctionDefinition("orders", functionJson), new FunctionDefinition("refunds", functionJson)),
+        Map.of("queues", "{\n  \"batchSize\": 1\n}", "kafka", "{\"maxRetries\": -1}"),
         dir.resolve("package.zip")
     );
     try (FileSystem zip = open(functionPackage.file())) {
-      JsonObject function = json(zip, "orders/function.json");
-      JsonObject binding = function.getAsJsonArray("bindings").get(0).getAsJsonObject();
-      assertThat(binding.get("type").getAsString()).isEqualTo("kafkaTrigger");
-      assertThat(binding.get("direction").getAsString()).isEqualTo("in");
-      assertThat(binding.get("topic").getAsString()).isEqualTo("shop.orders");
-      assertThat(binding.get("consumerGroup").getAsString()).isEqualTo("shop");
-      assertThat(binding.get("brokerList").getAsString()).isEqualTo("%EVENTHUBS_KAFKA_BROKERS%");
-      assertThat(binding.get("protocol").getAsString()).isEqualTo("saslSsl");
-      assertThat(binding.get("authenticationMode").getAsString()).isEqualTo("plain");
-      assertThat(binding.get("username").getAsString()).isEqualTo("$ConnectionString");
-      assertThat(binding.get("password").getAsString()).isEqualTo("%EVENTHUBS_CONNECTION_STRING%");
-      // As KafkaTriggerFilter of transport-kafka takes them
-      assertThat(binding.get("dataType").getAsString()).isEqualTo("string");
-      assertThat(binding.get("cardinality").getAsString()).isEqualTo("MANY");
-      JsonObject retry = function.getAsJsonObject("retry");
-      assertThat(retry.get("strategy").getAsString()).isEqualTo("exponentialBackoff");
-      assertThat(retry.get("maxRetryCount").getAsInt()).isEqualTo(-1);
-      assertThat(json(zip, "payments/function.json").getAsJsonArray("bindings").get(0).getAsJsonObject()
-          .get("topic").getAsString()).isEqualTo("payments");
-
+      assertThat(Files.readString(zip.getPath("orders/function.json"))).isEqualTo(functionJson);
+      assertThat(Files.readString(zip.getPath("refunds/function.json"))).isEqualTo(functionJson);
       JsonObject host = json(zip, "host.json");
       assertThat(host.getAsJsonObject("extensionBundle").get("id").getAsString())
           .isEqualTo("Microsoft.Azure.Functions.ExtensionBundle");
       assertThat(host.getAsJsonObject("extensionBundle").get("version").getAsString()).isEqualTo("[4.0.0, 5.0.0)");
-      JsonObject kafka = host.getAsJsonObject("extensions").getAsJsonObject("kafka");
-      assertThat(kafka.get("commitOnFailure").getAsBoolean()).isFalse();
-      assertThat(kafka.get("maxRetries").getAsInt()).isEqualTo(-1);
-      assertThat(host.getAsJsonObject("extensions").getAsJsonObject("http").get("routePrefix").getAsString()).isEmpty();
+      JsonObject extensions = host.getAsJsonObject("extensions");
+      assertThat(extensions.keySet()).containsExactly("http", "kafka", "queues");
+      assertThat(extensions.getAsJsonObject("queues").get("batchSize").getAsInt()).isEqualTo(1);
+      assertThat(extensions.getAsJsonObject("kafka").get("maxRetries").getAsInt()).isEqualTo(-1);
+      assertThat(extensions.getAsJsonObject("http").get("routePrefix").getAsString()).isEmpty();
       assertThat(host.getAsJsonObject("customHandler").get("enableProxyingHttpRequest").getAsBoolean()).isTrue();
     }
   }
 
   @Test
-  void aKafkaTriggerMustNotBeNamedAfterAFileOfTheImage() throws IOException {
+  void aFunctionMustNotBeNamedAfterAFileOfTheImage() throws IOException {
     Path rootfs = rootfs("demo", "orders/data");
     assertThatThrownBy(() -> FunctionPackage.build(rootfs, List.of("/demo"),
-        List.of(new KafkaTrigger("orders", "orders", "orders")), dir.resolve("package.zip")))
+        List.of(new FunctionDefinition("orders", "{}")), Map.of(), dir.resolve("package.zip")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("orders");
   }
 
   @Test
-  void kafkaTriggersMustHaveNamesOfTheirOwn() throws IOException {
+  void functionsMustHaveNamesOfTheirOwn() throws IOException {
     Path rootfs = rootfs("demo");
     assertThatThrownBy(() -> FunctionPackage.build(rootfs, List.of("/demo"),
-        List.of(new KafkaTrigger("orders", "orders", "a"), new KafkaTrigger("Orders", "refunds", "b")),
+        List.of(new FunctionDefinition("orders", "{}"), new FunctionDefinition("Orders", "{}")), Map.of(),
         dir.resolve("package.zip")))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void theHttpExtensionIsTheDeployments() throws IOException {
+    Path rootfs = rootfs("demo");
+    assertThatThrownBy(() -> FunctionPackage.build(rootfs, List.of("/demo"), List.of(),
+        Map.of("http", "{}"), dir.resolve("package.zip")))
         .isInstanceOf(IllegalArgumentException.class);
   }
 

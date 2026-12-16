@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -36,18 +37,13 @@ import java.util.stream.Stream;
 /// dynamically against a C library which is packaged with it. The Functions host provides a C library too, but not
 /// necessarily the version the executable was built with, so the packaged dynamic loader is used if there is one.
 ///
-/// Functions with a Kafka trigger, see [KafkaTrigger], are added as functions of their own, whose invocations the host
-/// sends to the custom handler as requests of their own. Their triggers consume from Event Hubs with the brokers and
-/// the connection string in the app settings [#KAFKA_BROKERS] and [#KAFKA_CONNECTION_STRING].
+/// Other functions, see [FunctionDefinition], are added with their `function.json`, along with the settings of the
+/// host's extensions which they use. The host then gets the extensions from the extension bundle.
 ///
 /// The package is reproducible: building it twice from the same file system gives identical bytes.
 public record FunctionPackage(Path file, String sha256) {
 
   static final String LAUNCHER = "launch.sh";
-  /// The app setting with the bootstrap servers of Event Hubs, which the Kafka triggers consume from
-  static final String KAFKA_BROKERS = "EVENTHUBS_KAFKA_BROKERS";
-  /// The app setting with the connection string of Event Hubs, which the Kafka triggers authenticate with
-  static final String KAFKA_CONNECTION_STRING = "EVENTHUBS_CONNECTION_STRING";
   private static final Pattern DYNAMIC_LOADER = Pattern.compile("ld-(linux|musl)-[^/]*\\.so(\\.[0-9]+)*");
   private static final FileTime TIMESTAMP = FileTime.from(Instant.parse("2000-01-01T00:00:00Z"));
 
@@ -55,25 +51,36 @@ public record FunctionPackage(Path file, String sha256) {
   /// @param command the entry point and arguments of the image, with an absolute path to the executable
   /// @param file where to write the package
   public static FunctionPackage build(Path rootfs, List<String> command, Path file) {
-    return build(rootfs, command, List.of(), file);
+    return build(rootfs, command, List.of(), Map.of(), file);
   }
 
   /// @param rootfs the file system of the image
   /// @param command the entry point and arguments of the image, with an absolute path to the executable
-  /// @param kafkaTriggers the functions with a Kafka trigger, whose names must not be those of files or directories at
-  ///     the root of the file system
+  /// @param functions the other functions, whose names must not be those of files or directories at the root of the
+  ///     file system
+  /// @param hostExtensions settings of the host's extensions, as JSON objects by the name of the extension, which go
+  ///     under `extensions` in `host.json`
   /// @param file where to write the package
-  public static FunctionPackage build(Path rootfs, List<String> command, List<KafkaTrigger> kafkaTriggers, Path file) {
+  public static FunctionPackage build(
+      Path rootfs,
+      List<String> command,
+      List<FunctionDefinition> functions,
+      Map<String, String> hostExtensions,
+      Path file
+  ) {
     if (command.isEmpty() || !command.getFirst().startsWith("/"))
       throw new IllegalArgumentException("The image must have an entry point with an absolute path, not " + command);
-    Set<String> functions = new HashSet<>();
-    for (KafkaTrigger trigger : kafkaTriggers) {
-      if (!functions.add(trigger.function().toLowerCase(Locale.ROOT)))
-        throw new IllegalArgumentException("Two Kafka triggers have the function name " + trigger.function());
-      if (Files.exists(rootfs.resolve(trigger.function())) || trigger.function().equals(LAUNCHER))
-        throw new IllegalArgumentException("The function name " + trigger.function()
+    Set<String> names = new HashSet<>();
+    for (FunctionDefinition function : functions) {
+      if (!names.add(function.name().toLowerCase(Locale.ROOT)))
+        throw new IllegalArgumentException("Two functions are named " + function.name());
+      if (Files.exists(rootfs.resolve(function.name())) || function.name().equals(LAUNCHER))
+        throw new IllegalArgumentException("The function name " + function.name()
             + " is that of a file in the image or the package");
     }
+    for (String extension : hostExtensions.keySet())
+      if (!extension.matches("[A-Za-z][A-Za-z0-9]*") || extension.equals("http"))
+        throw new IllegalArgumentException("Not the name of an extension the deployment doesn't set: " + extension);
     try {
       Files.createDirectories(file.toAbsolutePath().getParent());
       Files.deleteIfExists(file);
@@ -88,10 +95,10 @@ public record FunctionPackage(Path file, String sha256) {
         for (Path source : files)
           write(zip, rootfs.relativize(source).toString(), Files.readAllBytes(source),
               Files.getPosixFilePermissions(source));
-        write(zip, "host.json", hostJson(!kafkaTriggers.isEmpty()).getBytes(UTF_8), Set.of());
+        write(zip, "host.json", hostJson(!functions.isEmpty(), hostExtensions).getBytes(UTF_8), Set.of());
         write(zip, LAUNCHER, launcher(rootfs, command).getBytes(UTF_8), Set.of());
-        for (KafkaTrigger trigger : kafkaTriggers)
-          write(zip, trigger.function() + "/function.json", functionJson(trigger).getBytes(UTF_8), Set.of());
+        for (FunctionDefinition function : functions)
+          write(zip, function.name() + "/function.json", function.functionJson().getBytes(UTF_8), Set.of());
         try (Stream<Path> directories = Files.walk(zip.getPath("/"))) {
           for (Path directory : directories.filter(p -> p.getNameCount() > 0 && Files.isDirectory(p)).toList())
             setTimes(directory);
@@ -131,23 +138,18 @@ public record FunctionPackage(Path file, String sha256) {
   /// Traces are excluded from the sampling, as it would drop the lines of the events which are to raise alerts (see
   /// [EventAlert]) along with the other lines.
   ///
-  /// With Kafka triggers, the host gets the Kafka extension from the extension bundle 4.x, whose version 4.3.0 or later
-  /// has `commitOnFailure` and `maxRetries`. By default the host commits the offsets of an invocation which failed, and
-  /// its records are lost. They are turned off, so that the host delivers the records again until the application has
-  /// processed them, as `KafkaTriggerFilter` of transport-kafka expects.
-  static String hostJson(boolean kafka) {
-    String bundle = kafka ? """
+  /// With other functions, the host gets the extensions of their triggers and bindings from the extension bundle 4.x,
+  /// and the settings of the extensions in `hostExtensions`, sorted by name.
+  static String hostJson(boolean bundle, Map<String, String> hostExtensions) {
+    String extensionBundle = bundle ? """
           "extensionBundle": {
             "id": "Microsoft.Azure.Functions.ExtensionBundle",
             "version": "[4.0.0, 5.0.0)"
           },
         """ : "";
-    String kafkaExtension = kafka ? """
-        ,
-            "kafka": {
-              "commitOnFailure": false,
-              "maxRetries": -1
-            }""" : "";
+    String extensions = new TreeMap<>(hostExtensions).entrySet().stream()
+        .map(e -> ",\n    \"" + e.getKey() + "\": " + e.getValue().strip().replace("\n", "\n    "))
+        .collect(joining());
     return """
         {
           "version": "2.0",
@@ -175,40 +177,7 @@ public record FunctionPackage(Path file, String sha256) {
             }
           }
         }
-        """.formatted(bundle, kafkaExtension, LAUNCHER);
-  }
-
-  /// The function of a Kafka trigger, which consumes from Event Hubs with SASL `PLAIN`, the user name
-  /// `$ConnectionString` and the connection string as the password. The host gives the application every record as JSON
-  /// with its position, key and headers (`dataType` `string`), in batches (`cardinality` `MANY`). The host retries an
-  /// invocation which failed without end, with a backoff of up to a minute, as it retries at once otherwise.
-  static String functionJson(KafkaTrigger trigger) {
-    return """
-        {
-          "bindings": [
-            {
-              "type": "kafkaTrigger",
-              "direction": "in",
-              "name": "records",
-              "topic": "%s",
-              "brokerList": "%%%s%%",
-              "consumerGroup": "%s",
-              "protocol": "saslSsl",
-              "authenticationMode": "plain",
-              "username": "$ConnectionString",
-              "password": "%%%s%%",
-              "dataType": "string",
-              "cardinality": "MANY"
-            }
-          ],
-          "retry": {
-            "strategy": "exponentialBackoff",
-            "maxRetryCount": -1,
-            "minimumInterval": "00:00:01",
-            "maximumInterval": "00:01:00"
-          }
-        }
-        """.formatted(trigger.topic(), KAFKA_BROKERS, trigger.consumerGroup(), KAFKA_CONNECTION_STRING);
+        """.formatted(extensionBundle, extensions, LAUNCHER);
   }
 
   /// The Functions host tells the custom handler which port to listen on in `FUNCTIONS_CUSTOMHANDLER_PORT`, while the

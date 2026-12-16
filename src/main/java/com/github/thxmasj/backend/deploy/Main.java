@@ -12,6 +12,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,14 +34,18 @@ public final class Main {
   private static void stack(Context ctx) {
     Config config = ctx.config();
     String name = optional(config, "name").orElse(ctx.stackName());
+    Kafka kafka = kafka(ctx, config, name);
     var app = new FunctionsApp(
         name,
         new FunctionsAppArgs(
             config.require("image"),
             config.getObject("migrateArgs", TypeShape.list(String.class)).orElse(DEFAULT_MIGRATE_ARGS),
             config.getObject("environment", TypeShape.map(String.class, String.class)).orElse(Map.of()),
-            config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
-                .applyValue(e -> e.orElse(Map.of())),
+            merge(
+                config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
+                    .applyValue(e -> e.orElse(Map.of())),
+                kafka.environment()
+            ),
             config.getObject("urlEnvironment", TypeShape.list(String.class)).orElse(List.of()),
             config.get("databaseRole").orElse("App"),
             optional(config, "databaseSchema").orElse(null),
@@ -52,7 +58,8 @@ public final class Main {
             config.getInteger("maximumInstanceCount").orElse(10),
             config.getObject("alertEmails", TypeShape.list(String.class)).orElse(List.of()),
             config.getInteger("alertFrequency").orElse(15),
-            kafka(ctx, config, name),
+            kafka.functions(),
+            kafka.hostExtensions(),
             DatabaseAdministrator.azureCli(),
             optional(config, "deployerIp").orElseGet(Main::publicIp),
             Path.of("target", "azure", ctx.stackName())
@@ -66,9 +73,17 @@ public final class Main {
     ctx.export("databaseName", app.databaseName());
   }
 
-  /// The connection to the namespace of `eventHubs`, which this stack creates, or to the namespace `eventHubsNamespace`
-  /// of another stack, or `null` for none
-  private static KafkaConnection kafka(Context ctx, Config config, String name) {
+  /// What the application gets from the Event Hubs namespace it has access to: the functions of its Kafka triggers,
+  /// the settings of the host they need, and the environment variables of its own Kafka clients and of the triggers
+  private record Kafka(
+      List<FunctionDefinition> functions,
+      Map<String, String> hostExtensions,
+      Output<Map<String, String>> environment
+  ) {}
+
+  /// Access to the namespace of `eventHubs`, which this stack creates, or to the namespace `eventHubsNamespace` of
+  /// another stack, or nothing
+  private static Kafka kafka(Context ctx, Config config, String name) {
     List<String> eventHubs = config.getObject("eventHubs", TypeShape.list(String.class)).orElse(List.of());
     Optional<String> existing = optional(config, "eventHubsNamespace");
     List<KafkaTrigger> triggers = config.getObject("kafkaTriggers", TypeShape.<List<Map<String, String>>>builder(List.class)
@@ -94,14 +109,33 @@ public final class Main {
     } else {
       if (!triggers.isEmpty())
         throw new IllegalArgumentException("kafkaTriggers need eventHubs or eventHubsNamespace");
-      return null;
+      return new Kafka(List.of(), Map.of(), Output.of(Map.of()));
     }
-    return new KafkaConnection(
-        namespaceId,
-        optional(config, "kafkaBootstrapServersEnvironment").orElse(null),
-        optional(config, "kafkaSaslJaasConfigEnvironment").orElse(null),
-        triggers
+    var access = new EventHubsAccess(name, namespaceId, ComponentResourceOptions.Empty);
+    List<Output<Map<String, String>>> environment = new ArrayList<>();
+    optional(config, "kafkaBootstrapServersEnvironment")
+        .ifPresent(key -> environment.add(access.bootstrapServers().applyValue(v -> Map.of(key, v))));
+    optional(config, "kafkaSaslJaasConfigEnvironment")
+        .ifPresent(key -> environment.add(access.saslJaasConfig().applyValue(v -> Map.of(key, v))));
+    if (!triggers.isEmpty())
+      environment.add(access.triggerEnvironment());
+    return new Kafka(
+        triggers.stream().map(KafkaTrigger::definition).toList(),
+        triggers.isEmpty() ? Map.of() : KafkaTrigger.HOST_EXTENSIONS,
+        environment.stream().reduce(Output.of(Map.of()), Main::merge)
     );
+  }
+
+  /// The variables of both, which must not have a variable in common
+  private static Output<Map<String, String>> merge(Output<Map<String, String>> a, Output<Map<String, String>> b) {
+    return Output.tuple(a, b).applyValue(t -> {
+      Map<String, String> merged = new LinkedHashMap<>(t.t1);
+      t.t2.forEach((key, value) -> {
+        if (merged.putIfAbsent(key, value) != null)
+          throw new IllegalArgumentException("The environment variable " + key + " is set twice");
+      });
+      return merged;
+    });
   }
 
   /// A setting which is computed when not set. `Pulumi.yaml` declares it with the default `""`, as a setting without a

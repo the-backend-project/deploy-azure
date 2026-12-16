@@ -16,20 +16,14 @@ import com.pulumi.resources.ComponentResourceOptions;
 import com.pulumi.resources.CustomResourceOptions;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /// An Event Hubs namespace with event hubs, which applications produce records to and consume records from with the
 /// Kafka protocol, the event hubs being the topics. It is in a resource group of its own, so that the applications
 /// using it, deployed as a [FunctionsApp] each, may be deployed and destroyed independently of it.
 ///
-/// The namespace is of the Standard tier, the lowest with the Kafka endpoint, with one throughput unit. A
-/// [FunctionsApp] connects to it with [KafkaConnection], given its [#namespaceId()].
+/// The namespace is of the Standard tier, the lowest with the Kafka endpoint, with one throughput unit. An application
+/// gets access to it with [EventHubsAccess], given its [#namespaceId()].
 public final class EventHubs extends ComponentResource {
-
-  private static final Pattern NAMESPACE_ID = Pattern.compile(
-      "/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\\.EventHub/namespaces/([^/]+)",
-      Pattern.CASE_INSENSITIVE);
 
   private final Output<String> namespaceId;
 
@@ -66,37 +60,9 @@ public final class EventHubs extends ComponentResource {
     registerOutputs(Map.of("namespaceId", namespaceId));
   }
 
-  /// The resource id of the namespace, which a [KafkaConnection] takes, also in a stack of its own
+  /// The resource id of the namespace, which [EventHubsAccess] takes, also in a stack of its own
   public Output<String> namespaceId() {
     return namespaceId;
-  }
-
-  /// The resource group of the namespace with the given resource id
-  static String resourceGroup(String namespaceId) {
-    return parse(namespaceId).group(1);
-  }
-
-  /// The name of the namespace with the given resource id
-  static String namespaceName(String namespaceId) {
-    return parse(namespaceId).group(2);
-  }
-
-  /// The Kafka endpoint of the namespace with the given name
-  static String bootstrapServers(String namespaceName) {
-    return namespaceName + ".servicebus.windows.net:9093";
-  }
-
-  /// The `sasl.jaas.config` of a Kafka client authenticating to Event Hubs with a connection string
-  static String saslJaasConfig(String connectionString) {
-    return "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"$ConnectionString\" password=\""
-        + connectionString.replace("\\", "\\\\").replace("\"", "\\\"") + "\";";
-  }
-
-  private static Matcher parse(String namespaceId) {
-    Matcher matcher = NAMESPACE_ID.matcher(namespaceId);
-    if (!matcher.matches())
-      throw new IllegalArgumentException("Not the resource id of an Event Hubs namespace: " + namespaceId);
-    return matcher;
   }
 
 }

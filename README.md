@@ -262,7 +262,7 @@ repository:
 ```
 
 The component takes a name, which its resources are named after, and `FunctionsAppArgs`, which has the settings of
-[Configuration](#configuration) as fields. [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an
+[Configuration](#configuration) as fields, but for those of Event Hubs. [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an
 example: the program of this repository, which reads them from the stack configuration.
 
 ```java
@@ -270,9 +270,31 @@ var app = new FunctionsApp("hello-world", new FunctionsAppArgs(...), ComponentRe
 ctx.export("url", app.url());
 ```
 
-The `EventHubs` component creates a namespace with event hubs, and the `KafkaConnection` of `FunctionsAppArgs`
-connects an application to it by its `namespaceId()`, with its Kafka triggers. A program deploying several applications
-creates the namespace once and gives each of them a connection to it.
+`FunctionsApp` knows nothing of Event Hubs or Kafka. It takes other functions than the one proxying HTTP requests,
+such as those with a trigger of a message broker, as `FunctionDefinition`s in `functions`, each a name and its
+`function.json`, and the settings of the extensions of the host they use in `hostExtensions`. The app settings they
+refer to are set in `secretEnvironment`, along with the application's own.
+
+Event Hubs is added by components of its own, which `Main` combines with `FunctionsApp`:
+
+- `EventHubs` creates a namespace with event hubs. A program deploying several applications creates it once.
+- `EventHubsAccess` gives an application access to the namespace, by its `namespaceId()`: an authorization rule of its
+  own, with `bootstrapServers()` and `saslJaasConfig()` for the application's Kafka clients, and `triggerEnvironment()`
+  for its Kafka triggers.
+- `KafkaTrigger.definition()` is the function of a Kafka trigger, and `KafkaTrigger.HOST_EXTENSIONS` the settings of the
+  host it needs.
+
+```java
+var access = new EventHubsAccess("portal", eventHubs.namespaceId(), ComponentResourceOptions.Empty);
+var trigger = new KafkaTrigger("disclosures", "ncpeh.disclosures", "ncpeh-portal");
+var args = new FunctionsAppArgs(
+    ...,
+    secretEnvironment, // with access.triggerEnvironment() and the application's KAFKA_* variables
+    ...,
+    List.of(trigger.definition()),
+    KafkaTrigger.HOST_EXTENSIONS,
+    ...);
+```
 
 `ProvisionDatabase` runs on the deploying machine in a JVM of its own, with the class path of the program, so the
 program must run from a class path, as Pulumi's Java runtime does.

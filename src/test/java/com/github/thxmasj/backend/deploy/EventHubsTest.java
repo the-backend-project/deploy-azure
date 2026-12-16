@@ -19,7 +19,6 @@ public class EventHubsTest {
 
   private static final String NAMESPACE = "azure-native:eventhub:Namespace";
   private static final String EVENT_HUB = "azure-native:eventhub:EventHub";
-  private static final String ID = "/subscriptions/0000/resourceGroups/shop-events1234/providers/Microsoft.EventHub/namespaces/shop-events5678";
 
   // The resources registered, with their inputs
   private final List<Mocks.ResourceArgs> registered = new CopyOnWriteArrayList<>();
@@ -51,22 +50,6 @@ public class EventHubsTest {
   void theStandardTierHasUpTo32Partitions() {
     assertThatThrownBy(() -> create(List.of("orders"), 33))
         .hasStackTraceContaining("The Standard tier has 1 to 32 partitions, not 33");
-  }
-
-  @Test
-  void theNamespaceIsFoundByItsResourceId() {
-    assertThat(EventHubs.resourceGroup(ID)).isEqualTo("shop-events1234");
-    assertThat(EventHubs.namespaceName(ID)).isEqualTo("shop-events5678");
-    assertThat(EventHubs.bootstrapServers("shop-events5678")).isEqualTo("shop-events5678.servicebus.windows.net:9093");
-    assertThatThrownBy(() -> EventHubs.namespaceName("/subscriptions/0000/resourceGroups/shop"))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
-  @Test
-  void theClientsLogInWithTheConnectionStringAsThePassword() {
-    assertThat(EventHubs.saslJaasConfig("Endpoint=sb://shop.servicebus.windows.net/;SharedAccessKeyName=shop;SharedAccessKey=k+y="))
-        .isEqualTo("org.apache.kafka.common.security.plain.PlainLoginModule required username=\"$ConnectionString\""
-            + " password=\"Endpoint=sb://shop.servicebus.windows.net/;SharedAccessKeyName=shop;SharedAccessKey=k+y=\";");
   }
 
   /// Creates the event hubs of a namespace named shop-events, with mocks giving each resource its name as its name and
