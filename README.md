@@ -262,8 +262,9 @@ repository:
 ```
 
 The component takes a name, which its resources are named after, and `FunctionsAppArgs`, built with
-`FunctionsAppArgs.builder(image)`. Every setting but the image has a default, the same as in
-[Configuration](#configuration), and the settings are in groups, each a record with a builder of its own:
+`FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image has a default, the same as in
+[Configuration](#configuration), and the settings are in groups, each a record with a builder of its own, which a
+static method named after the group starts, e.g. `FunctionsAppArgs.Database.database()`:
 
 | Group | Settings |
 |---|---|
@@ -275,14 +276,19 @@ The component takes a name, which its resources are named after, and `FunctionsA
 | `Functions` | `definitions`, `hostExtensions` |
 
 A group given to the builder replaces the group's defaults, so build it with its builder, which keeps the defaults of
-what isn't set. Use the builders rather than the constructors of the records, which change when a setting is added.
+what isn't set; the builder of `FunctionsAppArgs` takes the group's builder too. Use the builders rather than the
+constructors of the records, which change when a setting is added. Their methods are meant to be imported statically:
 [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an example: the program of this repository, which
 reads the settings from the stack configuration.
 
 ```java
-var app = new FunctionsApp("hello-world", FunctionsAppArgs.builder("hello-world-api")
-    .database(FunctionsAppArgs.Database.builder().autoPauseDelay(-1).build())
-    .alerts(FunctionsAppArgs.Alerts.builder().emails(List.of("ops@example.com")).build())
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
+
+var app = new FunctionsApp("hello-world", functionsAppArgs("hello-world-api")
+    .database(database().autoPauseDelay(-1))
+    .alerts(alerts().emails(List.of("ops@example.com")))
     .build(), ComponentResourceOptions.Empty);
 ctx.export("url", app.url());
 ```
@@ -304,14 +310,10 @@ Event Hubs is added by components of its own, which `Main` combines with `Functi
 ```java
 var access = new EventHubsAccess("portal", eventHubs.namespaceId(), ComponentResourceOptions.Empty);
 var trigger = new KafkaTrigger("disclosures", "ncpeh.disclosures", "ncpeh-portal");
-var args = FunctionsAppArgs.builder("ncpeh-portal")
-    .environment(FunctionsAppArgs.Environment.builder()
-        .secrets(access.triggerEnvironment()) // and the application's own KAFKA_* variables, if it has clients
-        .build())
-    .functions(FunctionsAppArgs.Functions.builder()
-        .definitions(List.of(trigger.definition()))
-        .hostExtensions(KafkaTrigger.HOST_EXTENSIONS)
-        .build())
+var args = functionsAppArgs("ncpeh-portal")
+    // and the application's own KAFKA_* variables in the secrets, if it has Kafka clients
+    .environment(environment().secrets(access.triggerEnvironment()))
+    .functions(functions().definitions(List.of(trigger.definition())).hostExtensions(KafkaTrigger.HOST_EXTENSIONS))
     .build();
 ```
 

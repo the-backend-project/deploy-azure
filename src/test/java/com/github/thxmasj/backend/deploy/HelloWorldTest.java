@@ -1,5 +1,6 @@
 package com.github.thxmasj.backend.deploy;
 
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -70,7 +71,7 @@ public class HelloWorldTest {
         migrate.addAll(List.of("--env", name + "=" + value)));
     migrate.add("--env=DATABASE_ROLE=" + env("HELLO_WORLD_ROLE"));
     migrate.add(image.id());
-    migrate.addAll(FunctionsAppArgs.builder(IMAGE).build().migrateArgs());
+    migrate.addAll(functionsAppArgs(IMAGE).build().migrateArgs());
     assertThat(run(migrate)).as("exit code of the migrate admin process").isZero();
 
     Path rootfs = dir.resolve("rootfs");

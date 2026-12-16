@@ -1,5 +1,12 @@
 package com.github.thxmasj.backend.deploy;
 
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Environment.environment;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Functions.functions;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Scale.scale;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
+
 import com.pulumi.Config;
 import com.pulumi.Context;
 import com.pulumi.Pulumi;
@@ -28,19 +35,19 @@ public final class Main {
     String name = optional(config, "name").orElse(ctx.stackName());
     Kafka kafka = kafka(ctx, config, name);
 
-    var args = FunctionsAppArgs.builder(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
+    var args = functionsAppArgs(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
     config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(args::migrateArgs);
 
-    var environment = FunctionsAppArgs.Environment.builder().secrets(merge(
+    var environment = environment().secrets(merge(
         config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
             .applyValue(e -> e.orElse(Map.of())),
         kafka.environment()
     ));
     config.getObject("environment", TypeShape.map(String.class, String.class)).ifPresent(environment::variables);
     config.getObject("urlEnvironment", TypeShape.list(String.class)).ifPresent(environment::urlVariables);
-    args.environment(environment.build());
+    args.environment(environment);
 
-    var database = FunctionsAppArgs.Database.builder();
+    var database = database();
     config.get("databaseRole").ifPresent(database::role);
     optional(config, "databaseSchema").ifPresent(database::schema);
     config.get("databaseCollation").ifPresent(database::collation);
@@ -49,22 +56,19 @@ public final class Main {
     config.getInteger("databaseAutoPauseDelay").ifPresent(database::autoPauseDelay);
     config.getBoolean("databaseUseFreeLimit").ifPresent(database::useFreeLimit);
     optional(config, "deployerIp").ifPresent(database::deployerIp);
-    args.database(database.build());
+    args.database(database);
 
-    var scale = FunctionsAppArgs.Scale.builder();
+    var scale = scale();
     config.getInteger("instanceMemory").ifPresent(scale::instanceMemory);
     config.getInteger("maximumInstanceCount").ifPresent(scale::maximumInstanceCount);
-    args.scale(scale.build());
+    args.scale(scale);
 
-    var alerts = FunctionsAppArgs.Alerts.builder();
+    var alerts = alerts();
     config.getObject("alertEmails", TypeShape.list(String.class)).ifPresent(alerts::emails);
     config.getInteger("alertFrequency").ifPresent(alerts::frequency);
-    args.alerts(alerts.build());
+    args.alerts(alerts);
 
-    args.functions(FunctionsAppArgs.Functions.builder()
-        .definitions(kafka.functions())
-        .hostExtensions(kafka.hostExtensions())
-        .build());
+    args.functions(functions().definitions(kafka.functions()).hostExtensions(kafka.hostExtensions()));
 
     var app = new FunctionsApp(name, args.build(), ComponentResourceOptions.Empty);
     ctx.export("url", app.url());

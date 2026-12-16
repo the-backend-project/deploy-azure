@@ -1,5 +1,9 @@
 package com.github.thxmasj.backend.deploy;
 
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Scale.scale;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -10,7 +14,7 @@ public class FunctionsAppArgsTest {
 
   @Test
   void everySettingButTheImageHasTheDefaultOfTheStackConfiguration() {
-    FunctionsAppArgs args = FunctionsAppArgs.builder("demo").build();
+    FunctionsAppArgs args = functionsAppArgs("demo").build();
 
     assertThat(args.image()).isEqualTo("demo");
     assertThat(args.migrateArgs()).containsExactly("migrate");
@@ -27,8 +31,8 @@ public class FunctionsAppArgsTest {
 
   @Test
   void aGroupKeepsTheDefaultsOfWhatIsntSet() {
-    FunctionsAppArgs args = FunctionsAppArgs.builder("demo")
-        .database(FunctionsAppArgs.Database.builder().schema("shop").autoPauseDelay(-1).build())
+    FunctionsAppArgs args = functionsAppArgs("demo")
+        .database(database().schema("shop").autoPauseDelay(-1))
         .build();
 
     assertThat(args.database().schema()).isEqualTo("shop");
@@ -39,15 +43,15 @@ public class FunctionsAppArgsTest {
 
   @Test
   void valuesAzureDoesntTakeAreRefusedBeforeDeploying() {
-    assertThatThrownBy(() -> FunctionsAppArgs.Scale.builder().instanceMemory(1024).build())
+    assertThatThrownBy(() -> scale().instanceMemory(1024).build())
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> FunctionsAppArgs.Scale.builder().maximumInstanceCount(0).build())
+    assertThatThrownBy(() -> scale().maximumInstanceCount(0).build())
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> FunctionsAppArgs.Database.builder().autoPauseDelay(10).build())
+    assertThatThrownBy(() -> database().autoPauseDelay(10).build())
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> FunctionsAppArgs.Database.builder().minCapacity(2).maxCapacity(1).build())
+    assertThatThrownBy(() -> database().minCapacity(2).maxCapacity(1).build())
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> FunctionsAppArgs.Alerts.builder().frequency(-1).build())
+    assertThatThrownBy(() -> alerts().frequency(-1).build())
         .isInstanceOf(IllegalArgumentException.class);
   }
 

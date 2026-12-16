@@ -6,14 +6,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/// What to deploy, and how, in groups of settings. Build it with [#builder(String)], which has a default for every
-/// setting but the image, as have the builders of the groups: the constructors of the records take every component, so
-/// they change when a setting is added, while the builders don't.
+/// What to deploy, and how, in groups of settings. Build it with [#functionsAppArgs(String)], which has a default for
+/// every setting but the image, as have the builders of the groups, [Environment#environment()],
+/// [Database#database()], [Scale#scale()], [Alerts#alerts()] and [Functions#functions()]. The constructors of the
+/// records take every component, so they change when a setting is added, while the builders don't. The methods
+/// starting the builders are named after what they build, to be imported statically:
 ///
 /// ```java
-/// FunctionsAppArgs.builder("hello-world-api")
-///     .database(FunctionsAppArgs.Database.builder().minCapacity(1).autoPauseDelay(-1).build())
-///     .alerts(FunctionsAppArgs.Alerts.builder().emails(List.of("ops@example.com")).build())
+/// functionsAppArgs("hello-world-api")
+///     .database(database().minCapacity(1).autoPauseDelay(-1))
+///     .alerts(alerts().emails(List.of("ops@example.com")))
 ///     .build();
 /// ```
 ///
@@ -47,8 +49,10 @@ public record FunctionsAppArgs(
     Objects.requireNonNull(functions, "functions");
   }
 
+  /// A builder of the arguments, with the defaults of every setting but the image
+  ///
   /// @param image local container image of the application, see [#image()]
-  public static Builder builder(String image) {
+  public static Builder functionsAppArgs(String image) {
     return new Builder(image);
   }
 
@@ -56,11 +60,11 @@ public record FunctionsAppArgs(
 
     private final String image;
     private List<String> migrateArgs = List.of("migrate");
-    private Environment environment = Environment.builder().build();
-    private Database database = Database.builder().build();
-    private Scale scale = Scale.builder().build();
-    private Alerts alerts = Alerts.builder().build();
-    private Functions functions = Functions.builder().build();
+    private Environment environment = Environment.environment().build();
+    private Database database = Database.database().build();
+    private Scale scale = Scale.scale().build();
+    private Alerts alerts = Alerts.alerts().build();
+    private Functions functions = Functions.functions().build();
     private Path workDirectory;
 
     private Builder(String image) {
@@ -79,28 +83,53 @@ public record FunctionsAppArgs(
       return this;
     }
 
-    /// See [FunctionsAppArgs#database()]. Default those of [Database.Builder].
+    /// See [FunctionsAppArgs#environment()]
+    public Builder environment(Environment.Builder environment) {
+      return environment(environment.build());
+    }
+
+    /// See [FunctionsAppArgs#database()]. Default those of [Database#database()].
     public Builder database(Database database) {
       this.database = database;
       return this;
     }
 
-    /// See [FunctionsAppArgs#scale()]. Default those of [Scale.Builder].
+    /// See [FunctionsAppArgs#database()]
+    public Builder database(Database.Builder database) {
+      return database(database.build());
+    }
+
+    /// See [FunctionsAppArgs#scale()]. Default those of [Scale#scale()].
     public Builder scale(Scale scale) {
       this.scale = scale;
       return this;
     }
 
-    /// See [FunctionsAppArgs#alerts()]. Default those of [Alerts.Builder].
+    /// See [FunctionsAppArgs#scale()]
+    public Builder scale(Scale.Builder scale) {
+      return scale(scale.build());
+    }
+
+    /// See [FunctionsAppArgs#alerts()]. Default those of [Alerts#alerts()].
     public Builder alerts(Alerts alerts) {
       this.alerts = alerts;
       return this;
+    }
+
+    /// See [FunctionsAppArgs#alerts()]
+    public Builder alerts(Alerts.Builder alerts) {
+      return alerts(alerts.build());
     }
 
     /// See [FunctionsAppArgs#functions()]. Default none.
     public Builder functions(Functions functions) {
       this.functions = functions;
       return this;
+    }
+
+    /// See [FunctionsAppArgs#functions()]
+    public Builder functions(Functions.Builder functions) {
+      return functions(functions.build());
     }
 
     /// See [FunctionsAppArgs#workDirectory()]
@@ -130,7 +159,8 @@ public record FunctionsAppArgs(
       urlVariables = List.copyOf(urlVariables);
     }
 
-    public static Builder builder() {
+    /// A builder of the settings, with the defaults of every one
+    public static Builder environment() {
       return new Builder();
     }
 
@@ -204,7 +234,8 @@ public record FunctionsAppArgs(
         throw new IllegalArgumentException("The auto-pause delay must be at least 15 minutes, or -1, not " + autoPauseDelay);
     }
 
-    public static Builder builder() {
+    /// A builder of the settings, with the defaults of every one
+    public static Builder database() {
       return new Builder();
     }
 
@@ -298,7 +329,8 @@ public record FunctionsAppArgs(
         throw new IllegalArgumentException("The maximum instance count must be positive, not " + maximumInstanceCount);
     }
 
-    public static Builder builder() {
+    /// A builder of the settings, with the defaults of every one
+    public static Builder scale() {
       return new Builder();
     }
 
@@ -342,7 +374,8 @@ public record FunctionsAppArgs(
         throw new IllegalArgumentException("The frequency must be 0 or more minutes, not " + frequency);
     }
 
-    public static Builder builder() {
+    /// A builder of the settings, with the defaults of every one
+    public static Builder alerts() {
       return new Builder();
     }
 
@@ -386,7 +419,8 @@ public record FunctionsAppArgs(
       hostExtensions = Map.copyOf(hostExtensions);
     }
 
-    public static Builder builder() {
+    /// A builder of the settings, with the defaults of every one
+    public static Builder functions() {
       return new Builder();
     }
 
