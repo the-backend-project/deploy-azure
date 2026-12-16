@@ -17,6 +17,10 @@ config:
     type: string
     default: ""
     description: Name of the application, used to name its resources. Defaults to the stack name.
+  database:
+    type: boolean
+    default: true
+    description: Whether the application has a database. Without one, none of the database settings below apply.
   migrateArgs:
     type: array
     items:

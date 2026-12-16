@@ -3,9 +3,10 @@
 deploy-azure is a [Pulumi](https://www.pulumi.com) program written in Java, which deploys the
 [apps](https://the-backend-project.github.io/backend/apps/) of [the backend project](https://github.com/the-backend-project/backend), or any other
 application built the same way, to [Azure Functions](https://learn.microsoft.com/azure/azure-functions/) on the Flex
-Consumption plan with a serverless Azure SQL database. Both scale to zero: you pay for the function app only while it
-handles requests, and for the database's compute only while it has connections. Its component `FunctionsApp` is also a
-library, for a Pulumi program of your own (see [Using the component](#using-the-component)).
+Consumption plan with a serverless Azure SQL database, or without a database. Both scale to zero: you pay for the
+function app only while it handles requests, and for the database's compute only while it has connections. Its
+component `FunctionsApp` is also a library, for a Pulumi program of your own (see
+[Using the component](#using-the-component)).
 
 An application is deployed with the conventions of the apps: its container image, the environment variables it reads,
 its migrate admin process and the lines it writes for monitoring. The backend project describes them in
@@ -14,17 +15,18 @@ hello world demo of a release of the backend libraries (see [Building and testin
 
 ## What is deployed
 
-All resources are created in a resource group of their own:
+All resources are created in a resource group of their own. Those marked † are created only for an application with a
+database, which is the default (see [An application without a database](#an-application-without-a-database)):
 
-- An Azure SQL server with a serverless database, and firewall rules letting through Azure services and the deploying
-  machine. The server allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
+- † An Azure SQL server with a serverless database, and firewall rules letting through Azure services and the
+  deploying machine. The server allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
   only, so there are no passwords. Its administrator is the user or service principal the Azure CLI is logged in as.
 - A function app on the Flex Consumption plan, with a storage account for the Functions host and the deployment
   package, which the app accesses with its system-assigned managed identity.
-- A user-assigned managed identity, which the application logs in to the database as.
-- Another user-assigned managed identity, which the migrate admin process logs in to the database as, and a container
-  registry of the Basic tier, which it pulls the application's image from.
-- A container group in Azure Container Instances, which runs the migrate admin process once for each image.
+- † A user-assigned managed identity, which the application logs in to the database as.
+- † Another user-assigned managed identity, which the migrate admin process logs in to the database as, and a
+  container registry of the Basic tier, which it pulls the application's image from.
+- † A container group in Azure Container Instances, which runs the migrate admin process once for each image.
 - Application Insights with a Log Analytics workspace, which collects what the application writes to stdout.
 - Alert rules in Azure Monitor on the events the application writes for [monitoring](https://the-backend-project.github.io/backend/monitoring/#on-azure), one for
   each of the severities warning, error and critical, and an action group which sends the alerts by email, if there
@@ -46,7 +48,8 @@ Only the first step logs in to the database as the server administrator, with an
 with the rights of the administrator: the migrate admin process may only create schemas and tables, see
 [who runs what](#who-runs-what).
 
-Each step runs again when its inputs change, so a new image is migrated and deployed by running `pulumi up` again.
+Each step runs again when its inputs change, so a new image is migrated and deployed by running `pulumi up` again. For
+an application without a database, deploying runs the last step only.
 
 The application runs as a [custom handler](https://learn.microsoft.com/azure/azure-functions/functions-custom-handlers),
 a web server to which the Functions host proxies every request. Flex Consumption does not run container images, so
@@ -58,7 +61,8 @@ linked with, and a launcher script which passes the port the Functions host choo
 - Java 25 and Maven 3.9 or later. The tests read the backend libraries from GitHub Packages, which needs a token
   with `read:packages` also for a public package: add it to `~/.m2/settings.xml` as the password of a server with the
   id `github`, with your GitHub user name.
-- [Docker](https://docs.docker.com/get-docker/), to build the image and push it to the registry
+- [Docker](https://docs.docker.com/get-docker/), to build the image, build the deployment package from it, and push it
+  to the registry
 - The [Pulumi CLI](https://www.pulumi.com/docs/iac/download-install/)
 - The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), logged in with `az login` to a subscription
   where you may create role assignments, for example as Owner. Pulumi uses the same login. The user or service
@@ -184,6 +188,23 @@ Other environment variables are set with `environment`, secret ones with `secret
 hold the URL of the application with `urlEnvironment`. Use one stack per application and environment, and pick a
 `name` for each, as names of Azure SQL servers and function apps must be globally unique. Pulumi adds a random suffix.
 
+### An application without a database
+
+An application which doesn't keep state in a database, such as a stub of another service, has no migrate admin
+process: run with `migrate`, its entry point would serve HTTP instead, and the deployment would wait for it to exit
+until it gives up. Deploy it without a database:
+
+```sh
+pulumi config set database false
+```
+
+The stack then has none of the resources marked † in [What is deployed](#what-is-deployed): no database server,
+database, firewall rules, user-assigned managed identities, container registry or migrate admin process. The function
+app has its system-assigned identity only and no `DATABASE_*` app settings, the package is deployed without a
+migration, and the stack has no outputs `databaseServer` and `databaseName`. The settings of the database, from
+`migrateArgs` to `databaseUseFreeLimit` and `deployerIp` in [Configuration](#configuration), are ignored. Without the
+registry, an application which isn't used costs nothing, but for the storage and logs it keeps.
+
 ## Kafka on Event Hubs
 
 An application using the Kafka transport of [transport-kafka](https://github.com/the-backend-project/transport-kafka)
@@ -262,15 +283,15 @@ repository:
 ```
 
 The component takes a name, which its resources are named after, and `FunctionsAppArgs`, built with
-`FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image has a default, the same as in
-[Configuration](#configuration), and the settings are in groups, each a record with a builder of its own, which a
+`FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image and the database has a default, the same as
+in [Configuration](#configuration), and the settings are in groups, each a record with a builder of its own, which a
 static method named after the group starts, e.g. `FunctionsAppArgs.Database.database()`:
 
 | Group | Settings |
 |---|---|
-| `FunctionsAppArgs` | `image`, `migrateArgs`, `workDirectory` |
+| `FunctionsAppArgs` | `image`, `workDirectory` |
 | `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration, and `outputs` |
-| `Database` | `role`, `schema`, `collation`, `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `administrator`, `deployerIp` |
+| `Database` | `migrateArgs`, `role`, `schema`, `collation`, `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `administrator`, `deployerIp` |
 | `Scale` | `instanceMemory`, `maximumInstanceCount` |
 | `Alerts` | `emails`, `frequency` |
 | `Functions` | `definitions`, `hostExtensions` |
@@ -280,6 +301,11 @@ what isn't set; the builder of `FunctionsAppArgs` takes the group's builder too.
 constructors of the records, which change when a setting is added. Their methods are meant to be imported statically:
 [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an example: the program of this repository, which
 reads the settings from the stack configuration.
+
+Whether the application has a database has no default: give the builder of `FunctionsAppArgs` either a `Database`,
+`database(database())` for the defaults, or `noDatabase()` for an application without one (see
+[An application without a database](#an-application-without-a-database)), or `build()` fails. The component's
+`databaseServer()` and `databaseName()` are empty without a database.
 
 ```java
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
@@ -306,9 +332,11 @@ knows the redirect URI of the client of another application, which knows the ide
 var idpName = new FunctionsAppName("identity-provider", ComponentResourceOptions.Empty);
 var portalName = new FunctionsAppName("portal", ComponentResourceOptions.Empty);
 var idp = new FunctionsApp(idpName, functionsAppArgs("identity-provider-api")
+    .database(database())
     .environment(environment().outputs(Map.of("CLIENTS", clients(portalName.url().applyValue(u -> u + "/callback")))))
     .build(), ComponentResourceOptions.Empty);
 var portal = new FunctionsApp(portalName, functionsAppArgs("portal-api")
+    .database(database())
     .environment(environment().outputs(Map.of("ISSUER", idpName.url())))
     .build(), ComponentResourceOptions.Empty);
 ```
@@ -331,6 +359,7 @@ Event Hubs is added by components of its own, which `Main` combines with `Functi
 var access = new EventHubsAccess("portal", eventHubs.namespaceId(), ComponentResourceOptions.Empty);
 var trigger = new KafkaTrigger("disclosures", "ncpeh.disclosures", "ncpeh-portal");
 var args = functionsAppArgs("ncpeh-portal")
+    .database(database())
     // and the application's own KAFKA_* variables in the secrets, if it has Kafka clients
     .environment(environment().secrets(access.triggerEnvironment()))
     .functions(functions().definitions(List.of(trigger.definition())).hostExtensions(KafkaTrigger.HOST_EXTENSIONS))
@@ -430,6 +459,7 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 |---|---|---|
 | `image` | | Local container image of the application, built for `linux/amd64` |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
+| `database` | `true` | Whether the application has a database. With `false`, the settings of the database, from `migrateArgs` to `databaseUseFreeLimit`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
 | `environment` | `{}` | Additional environment variables for the application and the migrate admin process |
 | `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and are app settings of the function app. |
@@ -501,8 +531,8 @@ az monitor app-insights query \
   database would avoid that, at a cost.
 - **The deploying machine needs access.** Provisioning runs on the deploying machine, which must reach the database on
   port 1433.
-- **The registry costs, and keeps every image.** Unlike the rest of the deployment, the container registry does not
-  scale to zero: the Basic tier has a fixed daily price, see
+- **The registry costs, and keeps every image.** Unlike the rest of the deployment, the container registry of an
+  application with a database does not scale to zero: the Basic tier has a fixed daily price, see
   [the pricing of Azure Container Registry](https://azure.microsoft.com/pricing/details/container-registry/), and
   includes 10 GB of storage. Each deployment of a new image
   pushes it to the registry, and nothing deletes the old ones. Delete them with `az acr repository delete` if the

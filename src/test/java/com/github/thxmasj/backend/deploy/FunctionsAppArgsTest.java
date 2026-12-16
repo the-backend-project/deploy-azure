@@ -16,21 +16,36 @@ import org.junit.jupiter.api.Test;
 public class FunctionsAppArgsTest {
 
   @Test
-  void everySettingButTheImageHasTheDefaultOfTheStackConfiguration() {
-    FunctionsAppArgs args = functionsAppArgs("demo").build();
+  void everySettingButTheImageAndTheDatabaseHasTheDefaultOfTheStackConfiguration() {
+    FunctionsAppArgs args = functionsAppArgs("demo").database(database()).build();
 
     assertThat(args.image()).isEqualTo("demo");
-    assertThat(args.migrateArgs()).containsExactly("migrate");
     assertThat(args.environment().variables()).isEmpty();
     assertThat(args.environment().outputs()).isEmpty();
     assertThat(args.environment().urlVariables()).isEmpty();
     assertThat(args.database()).isEqualTo(new FunctionsAppArgs.Database(
-        "App", null, "Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 60, false, null, null));
+        List.of("migrate"), "App", null, "Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 60, false, null, null));
     assertThat(args.scale()).isEqualTo(new FunctionsAppArgs.Scale(512, 10));
     assertThat(args.alerts()).isEqualTo(new FunctionsAppArgs.Alerts(List.of(), 15));
     assertThat(args.functions().definitions()).isEmpty();
     assertThat(args.functions().hostExtensions()).isEmpty();
     assertThat(args.workDirectory()).isNull();
+  }
+
+  @Test
+  void whetherTheApplicationHasADatabaseIsSetExplicitly() {
+    assertThatThrownBy(() -> functionsAppArgs("demo").build())
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("noDatabase()");
+    assertThatThrownBy(() -> functionsAppArgs("demo").database((FunctionsAppArgs.Database) null))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  void anApplicationWithoutADatabaseHasNone() {
+    assertThat(functionsAppArgs("demo").noDatabase().build().database()).isNull();
+    assertThat(functionsAppArgs("demo").database(database()).noDatabase().build().database()).isNull();
+    assertThat(functionsAppArgs("demo").noDatabase().database(database()).build().database()).isNotNull();
   }
 
   @Test
