@@ -62,16 +62,6 @@ public class FunctionsAppNameTest {
     assertThatThrownBy(() -> name("Shop", _ -> null)).hasStackTraceContaining("Name must be lower case letters");
   }
 
-  @Test
-  void theSuffixWasAChildOfTheFunctionsAppOfTheSameNameAndParent() {
-    assertThat(FunctionsAppName.functionsAppUrn("urn:pulumi:dev::demo::tits:azure:FunctionsAppName::shop"))
-        .isEqualTo("urn:pulumi:dev::demo::tits:azure:FunctionsApp::shop");
-    assertThat(FunctionsAppName.functionsAppUrn("urn:pulumi:dev::demo::my:Stack$tits:azure:FunctionsAppName::shop"))
-        .isEqualTo("urn:pulumi:dev::demo::my:Stack$tits:azure:FunctionsApp::shop");
-    assertThatThrownBy(() -> FunctionsAppName.functionsAppUrn("urn:pulumi:dev::demo::tits:azure:FunctionsApp::shop"))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
   /// Makes the name, with mocks giving each random string the result `k3x9q0ab`
   private void name(String name, Function<FunctionsAppName, Output<?>> use) {
     Mocks mocks = args -> {

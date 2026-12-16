@@ -159,10 +159,9 @@ public class FunctionsApp extends ComponentResource {
   /// An application whose function app, and with it its URL, was named before, so that the program could give the URL
   /// to other applications, or to this one, in their [FunctionsAppArgs.Environment]
   ///
-  /// @param appName the name of the application and its function app. Give it the same options, or at least the same
-  ///     parent, as this, see [FunctionsAppName].
+  /// @param appName the name of the application and its function app, see [FunctionsAppName]
   public FunctionsApp(FunctionsAppName appName, FunctionsAppArgs args, ComponentResourceOptions options) {
-    super(FunctionsAppName.FUNCTIONS_APP_TYPE, appName.name(), options);
+    super("tits:azure:FunctionsApp", appName.name(), options);
     String name = appName.name();
 
     FunctionsAppArgs.Database db = args.database();

@@ -313,10 +313,6 @@ var portal = new FunctionsApp(portalName, functionsAppArgs("portal-api")
     .build(), ComponentResourceOptions.Empty);
 ```
 
-Give `FunctionsAppName` the same options as the component, or at least the same parent. The component given a name as
-a string makes its `FunctionsAppName` itself, with the component's options, so a program can move from one to the
-other without a new function app.
-
 `FunctionsApp` knows nothing of Event Hubs or Kafka. It takes other functions than the one proxying HTTP requests,
 such as those with a trigger of a message broker, in `Functions`: `FunctionDefinition`s, each a name and its
 `function.json`, and the settings of the extensions of the host they use. The app settings they refer to are set in the

@@ -1,13 +1,11 @@
 package com.github.thxmasj.backend.deploy;
 
-import com.pulumi.core.Alias;
 import com.pulumi.core.Output;
 import com.pulumi.random.RandomString;
 import com.pulumi.random.RandomStringArgs;
 import com.pulumi.resources.ComponentResource;
 import com.pulumi.resources.ComponentResourceOptions;
 import com.pulumi.resources.CustomResourceOptions;
-import java.util.List;
 import java.util.Map;
 
 /// The name of a [FunctionsApp]'s function app, and with it its URL, made before the app, so that a program can give
@@ -25,15 +23,7 @@ import java.util.Map;
 ///     .environment(environment().outputs(Map.of("ISSUER", idpName.url())))
 ///     .build(), ComponentResourceOptions.Empty);
 /// ```
-///
-/// Give it the same options as the [FunctionsApp], or at least the same parent: its suffix keeps the URN it had as a
-/// child of the [FunctionsApp] of the same name and parent, so that stacks deployed with
-/// [FunctionsApp#FunctionsApp(String, FunctionsAppArgs, ComponentResourceOptions)] keep their function app.
 public final class FunctionsAppName extends ComponentResource {
-
-  static final String TYPE = "tits:azure:FunctionsAppName";
-  /// The type of [FunctionsApp], kept here so that this class doesn't depend on it
-  static final String FUNCTIONS_APP_TYPE = "tits:azure:FunctionsApp";
 
   private final String name;
   private final Output<String> appName;
@@ -43,7 +33,7 @@ public final class FunctionsAppName extends ComponentResource {
   /// @param name the name of the [FunctionsApp], which its resources are named after: lower case letters, digits and
   ///     hyphens, starting with a letter, at most 40
   public FunctionsAppName(String name, ComponentResourceOptions options) {
-    super(TYPE, name, options);
+    super("tits:azure:FunctionsAppName", name, options);
     if (!name.matches("[a-z][a-z0-9-]{0,39}"))
       throw new IllegalArgumentException("Name must be lower case letters, digits and hyphens, but is " + name);
     this.name = name;
@@ -51,10 +41,7 @@ public final class FunctionsAppName extends ComponentResource {
         .length(8)
         .upper(false)
         .special(false)
-        .build(), CustomResourceOptions.builder()
-        .parent(this)
-        .aliases(Alias.builder().parentUrn(urn().applyValue(FunctionsAppName::functionsAppUrn)).build())
-        .build());
+        .build(), CustomResourceOptions.builder().parent(this).build());
     this.appName = Output.format("%s-%s", name, suffix.result());
     this.hostName = Output.format("%s.azurewebsites.net", appName);
     this.url = Output.format("https://%s", hostName);
@@ -81,18 +68,6 @@ public final class FunctionsAppName extends ComponentResource {
   /// [FunctionsAppArgs.Environment#urlVariables()].
   public Output<String> url() {
     return url;
-  }
-
-  /// The URN of the [FunctionsApp] of the same name and parent as the component of the given URN, which the suffix
-  /// was a child of before this component was
-  static String functionsAppUrn(String urn) {
-    // urn:pulumi:<stack>::<project>::<parent types$>tits:azure:FunctionsAppName::<name>
-    List<String> parts = List.of(urn.split("::", -1));
-    if (parts.size() != 4 || !(parts.get(2).equals(TYPE) || parts.get(2).endsWith("$" + TYPE)))
-      throw new IllegalArgumentException("Not the URN of a " + TYPE + ": " + urn);
-    String type = parts.get(2);
-    String functionsAppType = type.substring(0, type.length() - TYPE.length()) + FUNCTIONS_APP_TYPE;
-    return String.join("::", parts.get(0), parts.get(1), functionsAppType, parts.get(3));
   }
 
 }
