@@ -22,6 +22,12 @@ import com.pulumi.azurenative.containerinstance.inputs.ResourceRequestsArgs;
 import com.pulumi.azurenative.containerinstance.inputs.ResourceRequirementsArgs;
 import com.pulumi.azurenative.containerregistry.Registry;
 import com.pulumi.azurenative.containerregistry.RegistryArgs;
+import com.pulumi.azurenative.eventhub.EventhubFunctions;
+import com.pulumi.azurenative.eventhub.NamespaceAuthorizationRule;
+import com.pulumi.azurenative.eventhub.NamespaceAuthorizationRuleArgs;
+import com.pulumi.azurenative.eventhub.enums.AccessRights;
+import com.pulumi.azurenative.eventhub.inputs.ListNamespaceKeysArgs;
+import com.pulumi.azurenative.eventhub.outputs.ListNamespaceKeysResult;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentity;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentityArgs;
 import com.pulumi.azurenative.operationalinsights.Workspace;
@@ -68,6 +74,7 @@ import com.pulumi.azurenative.web.inputs.SiteConfigArgs;
 import com.pulumi.azurenative.web.inputs.SkuDescriptionArgs;
 import com.pulumi.command.local.Command;
 import com.pulumi.command.local.CommandArgs;
+import com.pulumi.core.Either;
 import com.pulumi.core.Output;
 import com.pulumi.random.RandomString;
 import com.pulumi.random.RandomStringArgs;
@@ -107,6 +114,9 @@ import java.util.stream.Stream;
 ///
 /// What the application writes to stdout is collected by Application Insights, and the events it writes for
 /// monitoring raise alerts in Azure Monitor by their severity, see [EventAlert].
+///
+/// With a [KafkaConnection], the application connects to an Event Hubs namespace, see [EventHubs], with the Kafka
+/// protocol, and the Functions host delivers the records of the Kafka triggers to it.
 public class FunctionsApp extends ComponentResource {
 
   /// Storage Blob Data Owner, which the Functions host needs on its storage account
@@ -153,9 +163,11 @@ public class FunctionsApp extends ComponentResource {
     ContainerImage image = ContainerImage.inspect(args.image());
     Path imageDirectory = args.workDirectory().resolve(image.id().replace("sha256:", "").substring(0, 12));
     image.export(imageDirectory.resolve("rootfs"));
+    KafkaConnection kafka = args.kafka();
     FunctionPackage functionPackage = FunctionPackage.build(
         imageDirectory.resolve("rootfs"),
         image.command(),
+        kafka == null ? List.of() : kafka.triggers(),
         imageDirectory.resolve("package.zip")
     );
 
@@ -360,6 +372,36 @@ public class FunctionsApp extends ComponentResource {
     Output<List<NameValuePairArgs>> secretSettings = args.secretEnvironment().applyValue(e -> e.entrySet().stream()
         .map(s -> NameValuePairArgs.builder().name(s.getKey()).value(s.getValue()).build())
         .toList());
+
+    // Event Hubs
+
+    if (kafka != null) {
+      Output<String> namespaceGroup = kafka.namespaceId().applyValue(EventHubs::resourceGroup);
+      Output<String> namespaceName = kafka.namespaceId().applyValue(EventHubs::namespaceName);
+      // A rule of the application's own, so that its key can be revoked without affecting other applications
+      var rule = new NamespaceAuthorizationRule(name + "-kafka", NamespaceAuthorizationRuleArgs.builder()
+          .resourceGroupName(namespaceGroup)
+          .namespaceName(namespaceName)
+          .authorizationRuleName(name)
+          .rights(List.of(Either.ofRight(AccessRights.Send), Either.ofRight(AccessRights.Listen)))
+          .build(), child());
+      Output<String> connectionString = EventhubFunctions.listNamespaceKeys(ListNamespaceKeysArgs.builder()
+              .resourceGroupName(namespaceGroup)
+              .namespaceName(namespaceName)
+              .authorizationRuleName(rule.name())
+              .build())
+          .applyValue(ListNamespaceKeysResult::primaryConnectionString)
+          .asSecret();
+      Output<String> brokers = namespaceName.applyValue(EventHubs::bootstrapServers);
+      if (kafka.bootstrapServersEnvironment() != null)
+        settings.add(setting(kafka.bootstrapServersEnvironment(), brokers));
+      if (kafka.saslJaasConfigEnvironment() != null)
+        settings.add(setting(kafka.saslJaasConfigEnvironment(), connectionString.applyValue(EventHubs::saslJaasConfig)));
+      if (!kafka.triggers().isEmpty()) {
+        settings.add(setting(FunctionPackage.KAFKA_BROKERS, brokers));
+        settings.add(setting(FunctionPackage.KAFKA_CONNECTION_STRING, connectionString));
+      }
+    }
 
     var app = new WebApp(name, WebAppArgs.builder()
         .name(appName)

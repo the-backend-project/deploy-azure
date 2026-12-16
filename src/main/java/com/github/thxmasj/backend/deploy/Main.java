@@ -3,6 +3,7 @@ package com.github.thxmasj.backend.deploy;
 import com.pulumi.Config;
 import com.pulumi.Context;
 import com.pulumi.Pulumi;
+import com.pulumi.core.Output;
 import com.pulumi.core.TypeShape;
 import com.pulumi.resources.ComponentResourceOptions;
 import java.io.IOException;
@@ -30,8 +31,9 @@ public final class Main {
 
   private static void stack(Context ctx) {
     Config config = ctx.config();
+    String name = optional(config, "name").orElse(ctx.stackName());
     var app = new FunctionsApp(
-        optional(config, "name").orElse(ctx.stackName()),
+        name,
         new FunctionsAppArgs(
             config.require("image"),
             config.getObject("migrateArgs", TypeShape.list(String.class)).orElse(DEFAULT_MIGRATE_ARGS),
@@ -50,6 +52,7 @@ public final class Main {
             config.getInteger("maximumInstanceCount").orElse(10),
             config.getObject("alertEmails", TypeShape.list(String.class)).orElse(List.of()),
             config.getInteger("alertFrequency").orElse(15),
+            kafka(ctx, config, name),
             DatabaseAdministrator.azureCli(),
             optional(config, "deployerIp").orElseGet(Main::publicIp),
             Path.of("target", "azure", ctx.stackName())
@@ -61,6 +64,44 @@ public final class Main {
     ctx.export("functionAppName", app.functionAppName());
     ctx.export("databaseServer", app.databaseServer());
     ctx.export("databaseName", app.databaseName());
+  }
+
+  /// The connection to the namespace of `eventHubs`, which this stack creates, or to the namespace `eventHubsNamespace`
+  /// of another stack, or `null` for none
+  private static KafkaConnection kafka(Context ctx, Config config, String name) {
+    List<String> eventHubs = config.getObject("eventHubs", TypeShape.list(String.class)).orElse(List.of());
+    Optional<String> existing = optional(config, "eventHubsNamespace");
+    List<KafkaTrigger> triggers = config.getObject("kafkaTriggers", TypeShape.<List<Map<String, String>>>builder(List.class)
+            .addParameter(TypeShape.map(String.class, String.class))
+            .build())
+        .orElse(List.of())
+        .stream()
+        .map(KafkaTrigger::of)
+        .toList();
+    Output<String> namespaceId;
+    if (!eventHubs.isEmpty()) {
+      if (existing.isPresent())
+        throw new IllegalArgumentException("Set either eventHubs, to create a namespace, or eventHubsNamespace, not both");
+      namespaceId = new EventHubs(
+          name + "-events",
+          eventHubs,
+          config.getInteger("eventHubsPartitionCount").orElse(1),
+          ComponentResourceOptions.Empty
+      ).namespaceId();
+      ctx.export("eventHubsNamespace", namespaceId);
+    } else if (existing.isPresent()) {
+      namespaceId = Output.of(existing.get());
+    } else {
+      if (!triggers.isEmpty())
+        throw new IllegalArgumentException("kafkaTriggers need eventHubs or eventHubsNamespace");
+      return null;
+    }
+    return new KafkaConnection(
+        namespaceId,
+        optional(config, "kafkaBootstrapServersEnvironment").orElse(null),
+        optional(config, "kafkaSaslJaasConfigEnvironment").orElse(null),
+        triggers
+    );
   }
 
   /// A setting which is computed when not set. `Pulumi.yaml` declares it with the default `""`, as a setting without a

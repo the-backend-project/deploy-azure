@@ -30,6 +30,7 @@ import java.util.Map;
 /// @param alertFrequency minutes between the evaluations of the alerts, which is also the period each evaluation
 ///     looks at, or 0 for no alerts. Azure Monitor accepts e.g. 1, 5, 10 and 15, and charges more for the frequent
 ///     ones.
+/// @param kafka the connection to an Event Hubs namespace with the Kafka protocol, or `null` for none
 /// @param databaseAdministrator the Microsoft Entra administrator of the database server, which must be the principal
 ///     the Azure CLI and Pulumi are logged in as, as the deployment provisions the database with its access token
 /// @param deployerIp public IP address of the machine running the deployment, which is allowed through the database
@@ -52,6 +53,7 @@ public record FunctionsAppArgs(
     int maximumInstanceCount,
     List<String> alertEmails,
     int alertFrequency,
+    KafkaConnection kafka,
     DatabaseAdministrator databaseAdministrator,
     String deployerIp,
     Path workDirectory
