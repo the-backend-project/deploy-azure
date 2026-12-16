@@ -2,12 +2,15 @@ package com.github.thxmasj.backend.deploy;
 
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
+import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Environment.environment;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Scale.scale;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.pulumi.core.Output;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 public class FunctionsAppArgsTest {
@@ -19,6 +22,7 @@ public class FunctionsAppArgsTest {
     assertThat(args.image()).isEqualTo("demo");
     assertThat(args.migrateArgs()).containsExactly("migrate");
     assertThat(args.environment().variables()).isEmpty();
+    assertThat(args.environment().outputs()).isEmpty();
     assertThat(args.environment().urlVariables()).isEmpty();
     assertThat(args.database()).isEqualTo(new FunctionsAppArgs.Database(
         "App", null, "Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 60, false, null, null));
@@ -39,6 +43,20 @@ public class FunctionsAppArgsTest {
     assertThat(args.database().autoPauseDelay()).isEqualTo(-1);
     assertThat(args.database().minCapacity()).isEqualTo(0.5);
     assertThat(args.database().collation()).isEqualTo("Norwegian_100_CS_AS_SC_UTF8");
+  }
+
+  @Test
+  void anEnvironmentVariableFromAnOutputIsntAlsoAPlainOneOrTheUrl() {
+    assertThatThrownBy(() -> environment()
+        .variables(Map.of("ISSUER", "https://example.com"))
+        .outputs(Map.of("ISSUER", Output.of("https://example.org")))
+        .build())
+        .hasMessage("The environment variable ISSUER is set twice");
+    assertThatThrownBy(() -> environment()
+        .outputs(Map.of("ISSUER", Output.of("https://example.org")))
+        .urlVariables(List.of("ISSUER"))
+        .build())
+        .hasMessage("The environment variable ISSUER is set twice");
   }
 
   @Test

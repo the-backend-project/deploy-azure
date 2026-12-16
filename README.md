@@ -269,7 +269,7 @@ static method named after the group starts, e.g. `FunctionsAppArgs.Database.data
 | Group | Settings |
 |---|---|
 | `FunctionsAppArgs` | `image`, `migrateArgs`, `workDirectory` |
-| `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration |
+| `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration, and `outputs` |
 | `Database` | `role`, `schema`, `collation`, `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `administrator`, `deployerIp` |
 | `Scale` | `instanceMemory`, `maximumInstanceCount` |
 | `Alerts` | `emails`, `frequency` |
@@ -292,6 +292,30 @@ var app = new FunctionsApp("hello-world", functionsAppArgs("hello-world-api")
     .build(), ComponentResourceOptions.Empty);
 ctx.export("url", app.url());
 ```
+
+The function app is named after the component, with a random suffix, as its name is the first label of its host name
+and must be globally unique. To give the URL of an app to other apps, or to an app whose settings depend on it, make
+the name first with `FunctionsAppName` and give it to the component in place of the name. Its `url()` is `https://` and
+the host name, without a slash at the end, so that a path can be added. `outputs` of `Environment` are environment
+variables whose values are outputs of other resources, such as these URLs; like `variables`, they are set for the
+application and the migrate admin process, where `secrets` are set for the application only. Here an identity provider
+knows the redirect URI of the client of another application, which knows the identity provider as its issuer
+(`clients` stands for the program's own method building the identity provider's `CLIENTS`):
+
+```java
+var idpName = new FunctionsAppName("identity-provider", ComponentResourceOptions.Empty);
+var portalName = new FunctionsAppName("portal", ComponentResourceOptions.Empty);
+var idp = new FunctionsApp(idpName, functionsAppArgs("identity-provider-api")
+    .environment(environment().outputs(Map.of("CLIENTS", clients(portalName.url().applyValue(u -> u + "/callback")))))
+    .build(), ComponentResourceOptions.Empty);
+var portal = new FunctionsApp(portalName, functionsAppArgs("portal-api")
+    .environment(environment().outputs(Map.of("ISSUER", idpName.url())))
+    .build(), ComponentResourceOptions.Empty);
+```
+
+Give `FunctionsAppName` the same options as the component, or at least the same parent. The component given a name as
+a string makes its `FunctionsAppName` itself, with the component's options, so a program can move from one to the
+other without a new function app.
 
 `FunctionsApp` knows nothing of Event Hubs or Kafka. It takes other functions than the one proxying HTTP requests,
 such as those with a trigger of a message broker, in `Functions`: `FunctionDefinition`s, each a name and its

@@ -147,16 +147,27 @@ public record FunctionsAppArgs(
   /// The environment variables of the application, besides those of the database, which the deployment sets.
   ///
   /// @param variables additional environment variables for the application and the migrate admin process
+  /// @param outputs additional environment variables for the application and the migrate admin process whose values
+  ///     are outputs of other resources, e.g. the URL of another application, see [FunctionsAppName#url()]
   /// @param secrets additional environment variables for the application only, kept secret by Pulumi, e.g. keys and
   ///     credentials, and the app settings the [Functions] refer to
   /// @param urlVariables names of environment variables for the application and the migrate admin process which are
   ///     set to the URL of the application, `https://` and its host name, e.g. the issuer of an identity provider
-  public record Environment(Map<String, String> variables, Output<Map<String, String>> secrets, List<String> urlVariables) {
+  public record Environment(
+      Map<String, String> variables,
+      Map<String, Output<String>> outputs,
+      Output<Map<String, String>> secrets,
+      List<String> urlVariables
+  ) {
 
     public Environment {
       variables = Map.copyOf(variables);
+      outputs = Map.copyOf(outputs);
       Objects.requireNonNull(secrets, "secrets");
       urlVariables = List.copyOf(urlVariables);
+      for (String name : outputs.keySet())
+        if (variables.containsKey(name) || urlVariables.contains(name))
+          throw new IllegalArgumentException("The environment variable " + name + " is set twice");
     }
 
     /// A builder of the settings, with the defaults of every one
@@ -167,6 +178,7 @@ public record FunctionsAppArgs(
     public static final class Builder {
 
       private Map<String, String> variables = Map.of();
+      private Map<String, Output<String>> outputs = Map.of();
       private Output<Map<String, String>> secrets = Output.of(Map.of());
       private List<String> urlVariables = List.of();
 
@@ -174,6 +186,11 @@ public record FunctionsAppArgs(
 
       public Builder variables(Map<String, String> variables) {
         this.variables = variables;
+        return this;
+      }
+
+      public Builder outputs(Map<String, Output<String>> outputs) {
+        this.outputs = outputs;
         return this;
       }
 
@@ -188,7 +205,7 @@ public record FunctionsAppArgs(
       }
 
       public Environment build() {
-        return new Environment(variables, secrets, urlVariables);
+        return new Environment(variables, outputs, secrets, urlVariables);
       }
 
     }
