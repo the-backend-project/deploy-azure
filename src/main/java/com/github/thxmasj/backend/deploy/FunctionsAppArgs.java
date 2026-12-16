@@ -7,10 +7,11 @@ import java.util.Map;
 import java.util.Objects;
 
 /// What to deploy, and how, in groups of settings. Build it with [#functionsAppArgs(String)], which has a default for
-/// every setting but the image, as have the builders of the groups, [Environment#environment()],
-/// [Database#database()], [Scale#scale()], [Alerts#alerts()] and [Functions#functions()]. The constructors of the
-/// records take every component, so they change when a setting is added, while the builders don't. The methods
-/// starting the builders are named after what they build, to be imported statically:
+/// every setting but the image: an application has no database unless one is given with
+/// [Builder#database(Database.Builder)]. The builders of the groups, [Environment#environment()],
+/// [Database#database()], [Scale#scale()], [Alerts#alerts()] and [Functions#functions()], have a default for every
+/// setting. The constructors of the records take every component, so they change when a setting is added, while the
+/// builders don't. The methods starting the builders are named after what they build, to be imported statically:
 ///
 /// ```java
 /// functionsAppArgs("hello-world-api")
@@ -20,17 +21,16 @@ import java.util.Objects;
 /// ```
 ///
 /// @param image local container image of the application, for `linux/amd64`. Its entry point serves HTTP on `$PORT`,
-///     and it reads its database configuration from `DATABASE_*` environment variables like the apps do.
-/// @param migrateArgs arguments to the image's entry point which run the migrate admin process
+///     and, with a database, it reads its database configuration from `DATABASE_*` environment variables like the apps
+///     do.
 /// @param environment the environment variables of the application
-/// @param database the database, and how it is provisioned
+/// @param database the database, and how it is provisioned, or `null` for an application without a database
 /// @param scale how the function app scales
 /// @param alerts the alerts on the events the application writes for monitoring
 /// @param functions the functions besides the one proxying HTTP requests to the application
 /// @param workDirectory directory where the deployment package is built, or `null` for `target/azure/<name>`
 public record FunctionsAppArgs(
     String image,
-    List<String> migrateArgs,
     Environment environment,
     Database database,
     Scale scale,
@@ -41,9 +41,7 @@ public record FunctionsAppArgs(
 
   public FunctionsAppArgs {
     Objects.requireNonNull(image, "image");
-    migrateArgs = List.copyOf(migrateArgs);
     Objects.requireNonNull(environment, "environment");
-    Objects.requireNonNull(database, "database");
     Objects.requireNonNull(scale, "scale");
     Objects.requireNonNull(alerts, "alerts");
     Objects.requireNonNull(functions, "functions");
@@ -59,9 +57,8 @@ public record FunctionsAppArgs(
   public static final class Builder {
 
     private final String image;
-    private List<String> migrateArgs = List.of("migrate");
     private Environment environment = Environment.environment().build();
-    private Database database = Database.database().build();
+    private Database database;
     private Scale scale = Scale.scale().build();
     private Alerts alerts = Alerts.alerts().build();
     private Functions functions = Functions.functions().build();
@@ -69,12 +66,6 @@ public record FunctionsAppArgs(
 
     private Builder(String image) {
       this.image = image;
-    }
-
-    /// See [FunctionsAppArgs#migrateArgs()]. Default `migrate`, as in the apps.
-    public Builder migrateArgs(List<String> migrateArgs) {
-      this.migrateArgs = migrateArgs;
-      return this;
     }
 
     /// See [FunctionsAppArgs#environment()]. Default none but those the deployment sets.
@@ -88,9 +79,11 @@ public record FunctionsAppArgs(
       return environment(environment.build());
     }
 
-    /// See [FunctionsAppArgs#database()]. Default those of [Database#database()].
+    /// See [FunctionsAppArgs#database()]. Default none: an application without a database has no database server,
+    /// database, managed identities for it, container registry or migrate admin process, and no `DATABASE_*`
+    /// environment variables.
     public Builder database(Database database) {
-      this.database = database;
+      this.database = Objects.requireNonNull(database, "database");
       return this;
     }
 
@@ -139,20 +132,21 @@ public record FunctionsAppArgs(
     }
 
     public FunctionsAppArgs build() {
-      return new FunctionsAppArgs(image, migrateArgs, environment, database, scale, alerts, functions, workDirectory);
+      return new FunctionsAppArgs(image, environment, database, scale, alerts, functions, workDirectory);
     }
 
   }
 
   /// The environment variables of the application, besides those of the database, which the deployment sets.
   ///
-  /// @param variables additional environment variables for the application and the migrate admin process
-  /// @param outputs additional environment variables for the application and the migrate admin process whose values
-  ///     are outputs of other resources, e.g. the URL of another application, see [FunctionsAppName#url()]
+  /// @param variables additional environment variables for the application and the migrate admin process, if any
+  /// @param outputs additional environment variables for the application and the migrate admin process, if any, whose
+  ///     values are outputs of other resources, e.g. the URL of another application, see [FunctionsAppName#url()]
   /// @param secrets additional environment variables for the application only, kept secret by Pulumi, e.g. keys and
   ///     credentials, and the app settings the [Functions] refer to
-  /// @param urlVariables names of environment variables for the application and the migrate admin process which are
-  ///     set to the URL of the application, `https://` and its host name, e.g. the issuer of an identity provider
+  /// @param urlVariables names of environment variables for the application and the migrate admin process, if any,
+  ///     which are set to the URL of the application, `https://` and its host name, e.g. the issuer of an identity
+  ///     provider
   public record Environment(
       Map<String, String> variables,
       Map<String, Output<String>> outputs,
@@ -212,8 +206,9 @@ public record FunctionsAppArgs(
 
   }
 
-  /// The serverless Azure SQL database, and how it is provisioned.
+  /// The serverless Azure SQL database, and how it is provisioned and migrated.
   ///
+  /// @param migrateArgs arguments to the image's entry point which run the migrate admin process
   /// @param role role given access to the schema by the migrate admin process, and to the application's user
   /// @param schema schema holding the state machine's tables, or `null` for the application's default
   /// @param collation collation of the database
@@ -228,6 +223,7 @@ public record FunctionsAppArgs(
   /// @param deployerIp public IP address of the machine running the deployment, which is allowed through the database
   ///     firewall to provision the database, or `null` to look it up
   public record Database(
+      List<String> migrateArgs,
       String role,
       String schema,
       String collation,
@@ -240,6 +236,7 @@ public record FunctionsAppArgs(
   ) {
 
     public Database {
+      migrateArgs = List.copyOf(migrateArgs);
       Objects.requireNonNull(role, "role");
       Objects.requireNonNull(collation, "collation");
       if (minCapacity <= 0)
@@ -258,6 +255,7 @@ public record FunctionsAppArgs(
 
     public static final class Builder {
 
+      private List<String> migrateArgs = List.of("migrate");
       private String role = "App";
       private String schema;
       private String collation = "Norwegian_100_CS_AS_SC_UTF8";
@@ -269,6 +267,12 @@ public record FunctionsAppArgs(
       private String deployerIp;
 
       private Builder() {}
+
+      /// Default `migrate`, as in the apps
+      public Builder migrateArgs(List<String> migrateArgs) {
+        this.migrateArgs = migrateArgs;
+        return this;
+      }
 
       /// Default `App`
       public Builder role(String role) {
@@ -325,7 +329,7 @@ public record FunctionsAppArgs(
       }
 
       public Database build() {
-        return new Database(role, schema, collation, minCapacity, maxCapacity, autoPauseDelay, useFreeLimit,
+        return new Database(migrateArgs, role, schema, collation, minCapacity, maxCapacity, autoPauseDelay, useFreeLimit,
             administrator, deployerIp);
       }
 

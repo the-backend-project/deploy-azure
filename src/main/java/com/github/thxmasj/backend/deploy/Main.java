@@ -36,7 +36,6 @@ public final class Main {
     Kafka kafka = kafka(ctx, config, name);
 
     var args = functionsAppArgs(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
-    config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(args::migrateArgs);
 
     var environment = environment().secrets(merge(
         config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
@@ -47,16 +46,19 @@ public final class Main {
     config.getObject("urlEnvironment", TypeShape.list(String.class)).ifPresent(environment::urlVariables);
     args.environment(environment);
 
-    var database = database();
-    config.get("databaseRole").ifPresent(database::role);
-    optional(config, "databaseSchema").ifPresent(database::schema);
-    config.get("databaseCollation").ifPresent(database::collation);
-    config.getDouble("databaseMinCapacity").ifPresent(database::minCapacity);
-    config.getInteger("databaseMaxCapacity").ifPresent(database::maxCapacity);
-    config.getInteger("databaseAutoPauseDelay").ifPresent(database::autoPauseDelay);
-    config.getBoolean("databaseUseFreeLimit").ifPresent(database::useFreeLimit);
-    optional(config, "deployerIp").ifPresent(database::deployerIp);
-    args.database(database);
+    if (config.getBoolean("database").orElse(true)) {
+      var database = database();
+      config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(database::migrateArgs);
+      config.get("databaseRole").ifPresent(database::role);
+      optional(config, "databaseSchema").ifPresent(database::schema);
+      config.get("databaseCollation").ifPresent(database::collation);
+      config.getDouble("databaseMinCapacity").ifPresent(database::minCapacity);
+      config.getInteger("databaseMaxCapacity").ifPresent(database::maxCapacity);
+      config.getInteger("databaseAutoPauseDelay").ifPresent(database::autoPauseDelay);
+      config.getBoolean("databaseUseFreeLimit").ifPresent(database::useFreeLimit);
+      optional(config, "deployerIp").ifPresent(database::deployerIp);
+      args.database(database);
+    }
 
     var scale = scale();
     config.getInteger("instanceMemory").ifPresent(scale::instanceMemory);
@@ -74,8 +76,8 @@ public final class Main {
     ctx.export("url", app.url());
     ctx.export("resourceGroupName", app.resourceGroupName());
     ctx.export("functionAppName", app.functionAppName());
-    ctx.export("databaseServer", app.databaseServer());
-    ctx.export("databaseName", app.databaseName());
+    app.databaseServer().ifPresent(server -> ctx.export("databaseServer", server));
+    app.databaseName().ifPresent(database -> ctx.export("databaseName", database));
   }
 
   /// What the application gets from the Event Hubs namespace it has access to: the functions of its Kafka triggers,

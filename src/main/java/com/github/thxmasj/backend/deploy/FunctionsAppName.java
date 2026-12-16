@@ -17,9 +17,11 @@ import java.util.Map;
 /// var idpName = new FunctionsAppName("identity-provider", ComponentResourceOptions.Empty);
 /// var treatmentName = new FunctionsAppName("treatment", ComponentResourceOptions.Empty);
 /// var idp = new FunctionsApp(idpName, functionsAppArgs("identity-provider-api")
+///     .database(database())
 ///     .environment(environment().outputs(Map.of("CLIENTS", clients(treatmentName.url()))))
 ///     .build(), ComponentResourceOptions.Empty);
 /// var treatment = new FunctionsApp(treatmentName, functionsAppArgs("treatment-api")
+///     .database(database())
 ///     .environment(environment().outputs(Map.of("ISSUER", idpName.url())))
 ///     .build(), ComponentResourceOptions.Empty);
 /// ```
