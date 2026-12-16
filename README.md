@@ -451,7 +451,8 @@ az monitor app-insights query \
   an authorization rule, which is an app setting, rather than with the managed identity as the database does. The Kafka
   trigger of the Functions host takes OAuth tokens only from an OIDC token endpoint with a client id and secret, not
   from a managed identity, and Kafka's own clients would need a login callback handler for managed identity tokens,
-  which the apps don't have. The SASL settings aren't tested in a native image by transport-kafka, and may need more
+  which the apps don't have yet
+  ([transport-kafka#7](https://github.com/the-backend-project/transport-kafka/issues/7)). The SASL settings aren't tested in a native image by transport-kafka, and may need more
   reachability metadata.
 - **The Kafka triggers haven't run in Azure yet.** The functions and settings are generated as transport-kafka and the
   Kafka extension describe them, and checked by the tests, but not yet deployed with an application which uses them.
