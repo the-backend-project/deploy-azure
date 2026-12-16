@@ -69,8 +69,6 @@ import com.pulumi.azurenative.web.inputs.SkuDescriptionArgs;
 import com.pulumi.command.local.Command;
 import com.pulumi.command.local.CommandArgs;
 import com.pulumi.core.Output;
-import com.pulumi.random.RandomString;
-import com.pulumi.random.RandomStringArgs;
 import com.pulumi.resources.ComponentResource;
 import com.pulumi.resources.ComponentResourceOptions;
 import com.pulumi.resources.CustomResourceOptions;
@@ -150,10 +148,21 @@ public class FunctionsApp extends ComponentResource {
   private final Output<String> databaseServer;
   private final Output<String> databaseName;
 
+  /// An application whose function app is named here, see [FunctionsAppName]
+  ///
+  /// @param name the name of the application, which its resources are named after: lower case letters, digits and
+  ///     hyphens, starting with a letter, at most 40
   public FunctionsApp(String name, FunctionsAppArgs args, ComponentResourceOptions options) {
-    super("tits:azure:FunctionsApp", name, options);
-    if (!name.matches("[a-z][a-z0-9-]{0,39}"))
-      throw new IllegalArgumentException("Name must be lower case letters, digits and hyphens, but is " + name);
+    this(new FunctionsAppName(name, options), args, options);
+  }
+
+  /// An application whose function app, and with it its URL, was named before, so that the program could give the URL
+  /// to other applications, or to this one, in their [FunctionsAppArgs.Environment]
+  ///
+  /// @param appName the name of the application and its function app, see [FunctionsAppName]
+  public FunctionsApp(FunctionsAppName appName, FunctionsAppArgs args, ComponentResourceOptions options) {
+    super("tits:azure:FunctionsApp", appName.name(), options);
+    String name = appName.name();
 
     FunctionsAppArgs.Database db = args.database();
     FunctionsAppArgs.Environment environmentArgs = args.environment();
@@ -173,15 +182,9 @@ public class FunctionsApp extends ComponentResource {
 
     var group = new ResourceGroup(name, ResourceGroupArgs.Empty, child());
 
-    // The function app is named here rather than by Pulumi, so that its URL is known before it is created and can be
-    // given to the application. Its name must be globally unique, as it is the first label of its host name.
-    var suffix = new RandomString(name + "-suffix", RandomStringArgs.builder()
-        .length(8)
-        .upper(false)
-        .special(false)
-        .build(), child());
-    Output<String> appName = Output.format("%s-%s", name, suffix.result());
-    Output<String> appHostName = Output.format("%s.azurewebsites.net", appName);
+    // The function app is named by the program rather than by Pulumi, so that its URL is known before it is created
+    // and can be given to the application
+    Output<String> appHostName = appName.hostName();
 
     // Database
 
@@ -243,7 +246,8 @@ public class FunctionsApp extends ComponentResource {
     if (db.schema() != null)
       databaseEnvironment.put("DATABASE_SCHEMA", Output.of(db.schema()));
     environmentArgs.variables().forEach((key, value) -> databaseEnvironment.put(key, Output.of(value)));
-    environmentArgs.urlVariables().forEach(key -> databaseEnvironment.put(key, Output.format("https://%s", appHostName)));
+    databaseEnvironment.putAll(environmentArgs.outputs());
+    environmentArgs.urlVariables().forEach(key -> databaseEnvironment.put(key, appName.url()));
 
     // The identity the migrate admin process logs in to the database as, and pulls the image from the registry as.
     // The deploying machine can't get tokens for a managed identity, so the migrate admin process runs in Azure.
@@ -376,7 +380,7 @@ public class FunctionsApp extends ComponentResource {
         .toList());
 
     var app = new WebApp(name, WebAppArgs.builder()
-        .name(appName)
+        .name(appName.appName())
         .resourceGroupName(group.name())
         .kind("functionapp,linux")
         .serverFarmId(plan.id())
