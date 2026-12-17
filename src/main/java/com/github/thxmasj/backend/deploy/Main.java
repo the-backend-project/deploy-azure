@@ -78,6 +78,8 @@ public final class Main {
     ctx.export("functionAppName", app.functionAppName());
     app.databaseServer().ifPresent(server -> ctx.export("databaseServer", server));
     app.databaseName().ifPresent(database -> ctx.export("databaseName", database));
+    ctx.export("keyVaultName", app.keyVaultName());
+    ctx.export("keyVaultUri", app.keyVaultUri());
   }
 
   /// What the application gets from the Event Hubs namespace it has access to: the functions of its Kafka triggers,

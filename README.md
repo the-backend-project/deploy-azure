@@ -23,7 +23,10 @@ database, which is the default (see [An application without a database](#an-appl
   only, so there are no passwords. Its administrator is the user or service principal the Azure CLI is logged in as.
 - A function app on the Flex Consumption plan, with a storage account for the Functions host and the deployment
   package, which the app accesses with its system-assigned managed identity.
-- † A user-assigned managed identity, which the application logs in to the database as.
+- A user-assigned managed identity, which the application reads its secrets as, and logs in to the database as.
+- A Key Vault, which keeps the secret environment variables of the application, `secretEnvironment`. The app settings
+  of the function app are [Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references)
+  to them, which the Functions host resolves with the user-assigned identity. See [Secrets](#secrets).
 - † Another user-assigned managed identity, which the migrate admin process logs in to the database as, and a
   container registry of the Basic tier, which it pulls the application's image from.
 - † A container group in Azure Container Instances, which runs the migrate admin process once for each image.
@@ -282,8 +285,8 @@ pulumi config set database false
 ```
 
 The stack then has none of the resources marked † in [What is deployed](#what-is-deployed): no database server,
-database, firewall rules, user-assigned managed identities, container registry or migrate admin process. The function
-app has its system-assigned identity only and no `DATABASE_*` app settings, the package is deployed without a
+database, firewall rules, managed identity of the migrate admin process, container registry or migrate admin process.
+The function app has no `DATABASE_*` app settings, the package is deployed without a
 migration, and the stack has no outputs `databaseServer` and `databaseName`. The settings of the database, from
 `migrateArgs` to `databaseUseFreeLimit` and `deployerIp` in [Configuration](#configuration), are ignored. Without the
 registry, an application which isn't used costs nothing, but for the storage and logs it keeps.
@@ -343,6 +346,83 @@ pulumi up
 
 The stack which created the namespace must be destroyed last, as destroying it deletes the namespace and its records.
 
+## Secrets
+
+The values of `secretEnvironment`, and the connection strings of [Event Hubs](#kafka-on-event-hubs), are encrypted in
+the stack configuration and state by Pulumi, and kept in a Key Vault of the application, the stack output
+`keyVaultName`. Each is a secret of the vault, named after its variable with hyphens for underscores, as in
+`SIGNING-KEYS` for `SIGNING_KEYS`, and the app setting of the variable is a reference to that version of it:
+
+```
+@Microsoft.KeyVault(SecretUri=https://<vault>.vault.azure.net/secrets/SIGNING-KEYS/<version>)
+```
+
+So the function app's configuration shows where the secrets are, not their values. The application's user-assigned
+identity has the role Key Vault Secrets User on the vault, granted before the function app is created, and the
+function app resolves the references with it, as its `keyVaultReferenceIdentity`. The vault authorizes with Azure
+RBAC, and the deploying principal writes the secrets through Azure Resource Manager, which its rights on the resource
+group allow, so it needs no role on the vault. A new value is a new version of the secret, and so a new reference,
+which restarts the function app with it.
+
+The migrate admin process is given no secrets, as before.
+
+The [status of the references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references#troubleshoot-key-vault-references)
+shows whether they resolved:
+
+```shell
+az webapp config appsettings list --resource-group "$(pulumi stack output resourceGroupName)" \
+  --name "$(pulumi stack output functionAppName)" --query "[?name=='SIGNING_KEYS']"
+```
+
+## Deploying from GitHub Actions
+
+A workflow can deploy a stack without passwords: it logs in to Azure with
+[OpenID Connect](https://docs.github.com/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-azure)
+as a service principal, keeps Pulumi's state in Azure Blob Storage, and encrypts the secrets of the stack
+configuration with a key in Key Vault, so that the configuration, secrets included, can be committed. The reusable
+workflow `deploy-azure.yml` of [the-backend-project/agents](https://github.com/the-backend-project/agents) does this.
+
+`bin/bootstrap-github.sh` sets it up for a repository and a GitHub environment, once, logged in with `az login` as an
+Owner of the subscription and with `gh` as an admin of the repository:
+
+```shell
+bin/bootstrap-github.sh the-backend-project/ncpeh-demo azure swedencentral
+```
+
+It creates, in a resource group `deploy-<repository>-<environment>`:
+
+- a storage account with a container `pulumi-state` for Pulumi's state, with shared keys turned off, which Pulumi
+  reads with the login of the Azure CLI,
+- a Key Vault with an RSA key `pulumi`, Pulumi's [secrets provider](https://www.pulumi.com/docs/iac/concepts/secrets/#available-encryption-providers),
+
+and, in Microsoft Entra ID, an app registration with a service principal and a federated credential for the
+environment of the repository, `repo:<owner>/<repository>:environment:<environment>`. The service principal has
+Contributor and Role Based Access Control Administrator on the subscription, as the deployment creates resource groups
+and role assignments, Storage Blob Data Contributor on the state, and Key Vault Crypto User on the key. The one who runs
+the script gets Storage Blob Data Contributor and Key Vault Crypto Officer, to use the same state and key from their
+own machine.
+
+Last, it creates the environment in the repository, where its protection rules, such as required reviewers, can be
+set, and sets its variables:
+
+| Variable | Value |
+|---|---|
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | The service principal, its tenant and the subscription, for `azure/login` |
+| `PULUMI_BACKEND_URL` | `azblob://pulumi-state?storage_account=<account>` |
+| `PULUMI_SECRETS_PROVIDER` | `azurekeyvault://<vault>.vault.azure.net/keys/pulumi` |
+
+Running it again adds only what is missing. The service principal deploying a stack becomes the Entra administrator of
+its database servers, see [The server administrator](#the-server-administrator): deploy a stack either from the workflow
+or from a machine, not both, or the administrator changes with each.
+
+To work with the same stacks from a machine, log in to the backend with the Azure CLI's login:
+
+```shell
+az login
+pulumi login 'azblob://pulumi-state?storage_account=<account>'
+pulumi stack init <stack> --secrets-provider 'azurekeyvault://<vault>.vault.azure.net/keys/pulumi'
+```
+
 ## Using the component
 
 A Pulumi program of your own can use the `FunctionsApp` component directly, for example to deploy several applications
@@ -388,7 +468,8 @@ reads the settings from the stack configuration.
 Unlike the stack configuration, the component gives an application no database unless the builder of
 `FunctionsAppArgs` is given one, `database(database())` for the defaults (see
 [An application without a database](#an-application-without-a-database)). The component's `databaseServer()` and
-`databaseName()` are empty without a database.
+`databaseName()` are empty without a database. `keyVaultName()` and `keyVaultUri()` are the vault of the secrets, see
+[Secrets](#secrets).
 
 ```java
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
@@ -545,7 +626,7 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 | `database` | `true` | Whether the application has a database. With `false`, the settings of the database, from `migrateArgs` to `databaseUseFreeLimit`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
 | `environment` | `{}` | Additional environment variables for the application and the migrate admin process |
-| `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and are app settings of the function app. |
+| `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and kept in a Key Vault, which the app settings refer to. See [Secrets](#secrets). |
 | `urlEnvironment` | `[]` | Environment variables for the application and the migrate admin process set to the URL of the application, `https://` and its host name without a trailing slash |
 | `databaseRole` | `App` | Role given access to the schema by the migrate admin process, and to the application's user |
 | `databaseSchema` | | Schema holding the state machine's tables. Defaults to the application's default. |
@@ -606,8 +687,9 @@ az monitor app-insights query \
   requests after a pause may therefore fail. Set `databaseAutoPauseDelay` to `-1` to keep the database running.
 - **The database administrator is a single principal.** The server's Entra administrator is whoever deploys. To let
   others administer the database, a group would be the administrator instead, but that is not configurable.
-- **Secrets are app settings.** The values of `secretEnvironment` are app settings of the function app, readable by
-  anyone allowed to read its configuration. Key Vault references would keep them in a key vault instead.
+- **A secret removed is kept for 7 days.** Removing a variable from `secretEnvironment` deletes its secret, which Key
+  Vault keeps as deleted for 7 days. Adding it again within that time fails, as the name is taken, unless the deleted
+  secret is purged first with `az keyvault secret purge`.
 - **The URL is that of the function app.** The function app is named by the deployment, with a random suffix, so that
   its URL is known when its settings are. Custom domains are not set up, and `urlEnvironment` does not follow them.
 - **The database is public.** It is reachable from all of Azure and from the deploying machine, protected by its
@@ -625,7 +707,7 @@ az monitor app-insights query \
   throughput unit, see [the pricing of Event Hubs](https://azure.microsoft.com/pricing/details/event-hubs/). The Basic
   tier, which is cheaper, has no Kafka endpoint.
 - **Event Hubs is accessed with a connection string.** Applications and the Kafka triggers authenticate with the key of
-  an authorization rule, which is an app setting, rather than with the managed identity as the database does. The Kafka
+  an authorization rule, which is kept in the Key Vault, rather than with the managed identity as the database does. The Kafka
   trigger of the Functions host takes OAuth tokens only from an OIDC token endpoint with a client id and secret, not
   from a managed identity, and Kafka's own clients would need a login callback handler for managed identity tokens,
   which the apps don't have yet
