@@ -1,17 +1,17 @@
 # deploy-azure
 
-deploy-azure is a [Pulumi](https://www.pulumi.com) program written in Java, which deploys the
-[apps](https://the-backend-project.github.io/backend/apps/) of [the backend project](https://github.com/the-backend-project/backend), or any other
-application built the same way, to [Azure Functions](https://learn.microsoft.com/azure/azure-functions/) on the Flex
-Consumption plan with a serverless Azure SQL database, or without a database. Both scale to zero: you pay for the
-function app only while it handles requests, and for the database's compute only while it has connections. Its
-component `FunctionsApp` is also a library, for a Pulumi program of your own (see
-[Using the component](#using-the-component)).
+deploy-azure is a [Pulumi](https://www.pulumi.com) program written in Java, which deploys an application to
+[Azure Functions](https://learn.microsoft.com/azure/azure-functions/) on the Flex Consumption plan with a serverless
+Azure SQL database, or without a database. Both scale to zero: you pay for the function app only while it handles
+requests, and for the database's compute only while it has connections. Its component `FunctionsApp` is also a
+library, for a Pulumi program of your own (see [Using the component](#using-the-component)).
 
-An application is deployed with the conventions of the apps: its container image, the environment variables it reads,
-its migrate admin process and the lines it writes for monitoring. The backend project describes them in
-[Deploying the applications](https://the-backend-project.github.io/backend/deployment/), and the tests of this repository check them against the
-hello world demo of a release of the backend libraries (see [Building and testing](#building-and-testing)).
+Any application can be deployed that does what is described in
+[What an application has to do](#what-an-application-has-to-do): a container image serving HTTP, the environment
+variables it reads, a migrate admin process, and the lines it writes for monitoring. The
+[apps](https://the-backend-project.github.io/backend/apps/) of [the backend project](https://github.com/the-backend-project/backend)
+do, such as its hello world demo and identity provider. The tests of this repository deploy a test application which
+does exactly that and no more (see [Building and testing](#building-and-testing)).
 
 ## What is deployed
 
@@ -28,7 +28,7 @@ database, which is the default (see [An application without a database](#an-appl
   container registry of the Basic tier, which it pulls the application's image from.
 - † A container group in Azure Container Instances, which runs the migrate admin process once for each image.
 - Application Insights with a Log Analytics workspace, which collects what the application writes to stdout.
-- Alert rules in Azure Monitor on the events the application writes for [monitoring](https://the-backend-project.github.io/backend/monitoring/#on-azure), one for
+- Alert rules in Azure Monitor on the [lines the application writes for monitoring](#the-lines-for-monitoring), one for
   each of the severities warning, error and critical, and an action group which sends the alerts by email, if there
   are addresses to send them to.
 - Optionally, an Event Hubs namespace with event hubs, which the application produces records to and consumes records
@@ -56,11 +56,81 @@ a web server to which the Functions host proxies every request. Flex Consumption
 the deployment package is built from the file system of the image: the executable along with the C library it is
 linked with, and a launcher script which passes the port the Functions host chooses on to the application in `PORT`.
 
+## What an application has to do
+
+This is what the deployment relies on an application to do, and all it relies on. The test application in
+[`src/test/app`](src/test/app) does exactly this, and the tests deploy it (see
+[Building and testing](#building-and-testing)).
+
+### The image
+
+The application is a container image for `linux/amd64`, whose entry point, with an absolute path to the executable,
+serves HTTP on the port in the environment variable `PORT`. Flex Consumption doesn't run container images, so the
+deployment builds a package from the file system of the image, and runs the entry point outside a container, as a
+custom handler. The executable must therefore run on its own, with only what is in the image: it is linked statically,
+or dynamically against a C library which the image holds along with its dynamic loader (`ld-linux-*.so*` or
+`ld-musl-*.so*`), which the package then runs it with. An image built from `scratch` with a native executable linked
+with glibc, and glibc copied in, as the apps of the backend project are, does. The application is run with the entry
+point and the image's `Cmd`, as `docker run` runs the image without arguments.
+
+### The environment
+
+The deployment sets these environment variables:
+
+| Variable | Set to |
+|---|---|
+| `PORT` | The port to serve HTTP on. Set for the application, not the migrate admin process. |
+| `DATABASE_HOST` | The host name of the Azure SQL server |
+| `DATABASE_NAME` | The name of the database |
+| `DATABASE_SCHEMA` | `databaseSchema` of the configuration, if it is set. Otherwise the application uses a schema of its own choosing. |
+| `DATABASE_AUTHENTICATION` | `ActiveDirectoryManagedIdentity`: log in to the database with an access token of a managed identity, for the resource `https://database.windows.net/` (see [Microsoft Entra authentication](#microsoft-entra-authentication)) |
+| `DATABASE_USER` | The client id of the managed identity to log in as, one for the application and another for the migrate admin process. The application runs in Azure Functions, and the migrate admin process in Azure Container Instances, which give it the tokens of the identity in different ways (see [Tokens in the application](#tokens-in-the-application)). |
+| `DATABASE_ROLE` | The role which the migrate admin process grants access to the schema, and which the application's user is member of. Set for the migrate admin process, not the application. |
+
+The variables `DATABASE_*` are set only for an application with a database, and there are no passwords. The others are
+those of the configuration: `environment` and `urlEnvironment` for both, `secretEnvironment` for the application only,
+and the Kafka settings of [Kafka on Event Hubs](#kafka-on-event-hubs). Which of them an application reads is its own.
+
+### The migrate admin process
+
+For an application with a database, running the entry point with the arguments in `migrateArgs`, `migrate` by default,
+is the migrate admin process: these arguments replace the image's `Cmd`. It creates or updates the schema and its
+tables, grants the role in `DATABASE_ROLE` access to them, and exits, with status 0 if it succeeded, as the deployment
+fails otherwise. It is run again with each new image, so it must be idempotent. It logs in as a user which may create
+schemas and tables and nothing else, and which owns the schemas it creates, which lets it grant access to them. It must
+not need more, such as creating users or roles.
+
+### The lines for monitoring
+
+The application writes its events for monitoring to stdout, one JSON object on a line of its own, which the Functions
+host collects as traces in Application Insights. The [alerts](#what-is-deployed) count the lines whose field `severity`
+is `WARNING`, `ERROR` or `CRITICAL`, by `entityType` and `eventType`:
+
+| Field | Value |
+|---|---|
+| `severity` | `INFO`, `WARNING`, `ERROR` or `CRITICAL`, upper case. Lines of severity `INFO` are not counted. |
+| `entityType` | A string: the type of the entity the event happened to. May be left out, e.g. for a failure of no event, which is counted under `-`. |
+| `eventType` | A string: the type of the event. May be left out as `entityType`. |
+| `entityId` | A string: the id of the entity |
+| `eventNumber` | A number: the event's number in the entity's log |
+| `correlationId` | A string, which tells what the event belongs to, e.g. a request |
+| `message` | A string, which says what happened |
+
+The alerts show `entityId`, `eventNumber`, `correlationId` and `message`, which may be left out too. Other fields, such
+as `time`, are kept in the line, and the application may write other lines too, which are not JSON objects, or have no
+such severity:
+
+```json
+{"time":"2026-12-15T12:00:00Z","severity":"ERROR","message":"Attempts exhausted on Notification 9f0c5a2e-…","entityType":"Notification","entityId":"9f0c5a2e-…","eventNumber":7,"eventType":"Attempts exhausted","correlationId":"SYS-1234"}
+```
+
+[`event-lines.jsonl`](src/test/resources/event-lines.jsonl) has more examples, which the tests check the alerts against.
+The apps of the backend project write these lines with its `JsonLinesListener` (see
+[Monitoring](https://the-backend-project.github.io/backend/monitoring/)).
+
 ## Requirements
 
-- Java 25 and Maven 3.9 or later. The tests read the backend libraries from GitHub Packages, which needs a token
-  with `read:packages` also for a public package: add it to `~/.m2/settings.xml` as the password of a server with the
-  id `github`, with your GitHub user name.
+- Java 25 and Maven 3.9 or later
 - [Docker](https://docs.docker.com/get-docker/), to pull or build the image, build the deployment package from it, and
   push it to the registry
 - The [Pulumi CLI](https://www.pulumi.com/docs/iac/download-install/)
@@ -194,11 +264,8 @@ docker build --platform linux/amd64 -f modules/apps/identity-provider/api/Docker
 
 ## Deploying another application
 
-Another application is deployed the same way, as long as it follows the conventions of the apps, which the backend
-project describes in [Deploying the applications](https://the-backend-project.github.io/backend/deployment/): a container image for `linux/amd64`
-serving HTTP on `$PORT`, the `DATABASE_*` environment variables it reads, a migrate admin process which needs no more
-rights than creating schemas and tables, run with the arguments in `migrateArgs`, and its events written to stdout with
-`JsonLinesListener`, which is what the alerts count.
+Another application is deployed the same way, as long as it does what is described in
+[What an application has to do](#what-an-application-has-to-do).
 
 Other environment variables are set with `environment`, secret ones with `secretEnvironment`, and those which are to
 hold the URL of the application with `urlEnvironment`. Use one stack per application and environment, and pick a
@@ -523,7 +590,8 @@ az monitor app-insights query \
   `az container logs --resource-group "$(pulumi stack output resourceGroupName)" --name <container group>`, where
   `az container list --resource-group "$(pulumi stack output resourceGroupName)" --output table` lists the container
   group.
-- The events of the application are among its lines, as JSON. See [finding the events](https://the-backend-project.github.io/backend/monitoring/#finding-the-events).
+- The events of the application are among its lines, as JSON (see [The lines for monitoring](#the-lines-for-monitoring)).
+  For the apps of the backend project, see [finding the events](https://the-backend-project.github.io/backend/monitoring/#finding-the-events).
   Every line is collected, as the deployment excludes traces from the sampling of the Functions host.
 
 ## Limitations
@@ -578,25 +646,30 @@ az monitor app-insights query \
 mvn verify
 ```
 
-builds the program and runs the tests, which need the token for GitHub Packages described in
-[Requirements](#requirements). They check the deployment against the conventions of the apps, of the release of the
-backend libraries in `backend.version` of the pom:
+builds the program and runs the tests. They check the deployment against
+[What an application has to do](#what-an-application-has-to-do), and nothing else:
 
-- `EventAlertLinesTest` checks that the query of the alerts selects and reads the lines that `JsonLinesListener` of
-  that release's `core` writes.
-- `HelloWorldTest` deploys the hello world demo of that release locally, the way the deployment to Azure does: it runs
-  the image's migrate admin process, logged in as a user which may only create schemas and tables, builds the function
-  package from the image and runs it with its launcher on the port the Functions host would give it. It is skipped
-  unless run by `bin/test-hello-world.sh`, which builds the demo's image from the release's tag, starts SQL Server with
-  the demo's database on port 11435, and runs `mvn verify` with it. With `HELLO_WORLD_IMAGE` set to the image the
-  release published, the script tests that instead, and the test pulls it as a deployment does. The package runs on the machine itself, which must
-  be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
+- `EventAlertLinesTest` checks that the query of the alerts selects and reads the example lines in
+  [`event-lines.jsonl`](src/test/resources/event-lines.jsonl), which are written to the format of
+  [The lines for monitoring](#the-lines-for-monitoring).
+- `TestApplicationTest` deploys the test application in [`src/test/app`](src/test/app) locally, the way the deployment
+  to Azure does: it runs the image's migrate admin process, logged in as a user which may only create schemas and
+  tables, builds the function package from the image and runs it with its launcher on the port the Functions host would
+  give it. It checks that the application answers with what the migrate admin process wrote to the database, and writes
+  a line for monitoring. The test application is a native image linked with glibc, built with GraalVM from Java with
+  the JDK's HTTP server and the SQL Server driver of the pom.
 
-The tests log in to the database with passwords, where Azure uses managed identities, and don't deploy to Azure.
-After a change to what is deployed, deploy the hello world demo and the identity provider as described above, and check
+  The test is skipped unless run by `bin/test-application.sh`, which builds the test application's image, starts SQL
+  Server with its database on port 11435, and runs `mvn verify` with it. With `TEST_IMAGE` set to the image of another
+  application, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, the script tests that instead, and
+  the test pulls it as a deployment does: its migrate admin process gets the test application's database, and its
+  endpoint `/` is expected to answer 200, with no check of what it answers or writes. The package runs on the machine
+  itself, which must be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
+
+The tests log in to the database with passwords, where Azure uses managed identities, and don't deploy to Azure. The
+test application can't log in with a managed identity, so it isn't deployed to Azure. After a change to what is
+deployed, deploy the hello world demo and the identity provider of the backend project as described above, and check
 that they answer.
-
-Raise `backend.version` after a release of the backend libraries, to test against its conventions.
 
 ### Dependency checksums
 
