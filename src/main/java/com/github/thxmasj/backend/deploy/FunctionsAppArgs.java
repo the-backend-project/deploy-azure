@@ -143,8 +143,10 @@ public record FunctionsAppArgs(
   /// @param variables additional environment variables for the application and the migrate admin process, if any
   /// @param outputs additional environment variables for the application and the migrate admin process, if any, whose
   ///     values are outputs of other resources, e.g. the URL of another application, see [FunctionsAppName#url()]
-  /// @param secrets additional environment variables for the application only, kept secret by Pulumi, e.g. keys and
-  ///     credentials, and the app settings the [Functions] refer to
+  /// @param secrets additional environment variables for the application only, e.g. keys and credentials, and the app
+  ///     settings the [Functions] refer to. They are kept secret by Pulumi, and in a Key Vault of the application, which
+  ///     its app settings refer to, see [FunctionsApp]. Their names may only have letters, digits, hyphens and
+  ///     underscores.
   /// @param urlVariables names of environment variables for the application and the migrate admin process, if any,
   ///     which are set to the URL of the application, `https://` and its host name, e.g. the issuer of an identity
   ///     provider
