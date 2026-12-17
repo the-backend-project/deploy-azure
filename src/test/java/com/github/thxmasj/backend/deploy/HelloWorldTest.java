@@ -39,7 +39,7 @@ import tools.jackson.databind.json.JsonMapper;
 /// environment variables the deployment sets. The image is built from the release of the backend libraries in
 /// `backend.version` of the pom, which the apps of that release follow the conventions of.
 ///
-/// `bin/test-hello-world.sh` builds the image, starts SQL Server with the database of the demo, and runs the tests with
+/// `bin/test-hello-world.sh` builds the image, or takes the one the release published, starts SQL Server with the database of the demo, and runs the tests with
 /// the image in the system property `helloWorldImage`. Without it, this test is skipped. The package runs on the
 /// machine itself, which must be `linux/amd64`, as Azure Functions is. The database is logged in to with passwords,
 /// where Azure uses managed identities.

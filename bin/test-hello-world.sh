@@ -3,7 +3,9 @@
 # deployment to Azure does. The demo is that of the release in backend.version of the pom:
 #
 # 1. Builds the demo's image for linux/amd64 from the release's tag, in target/backend-<version>. The native image is
-#    built in quick build mode (-Ob), unless NATIVE_IMAGE_OPTS says otherwise.
+#    built in quick build mode (-Ob), unless NATIVE_IMAGE_OPTS says otherwise. With HELLO_WORLD_IMAGE set to an image
+#    the release published, such as ghcr.io/the-backend-project/hello-world-api@sha256:..., the test uses that instead,
+#    and pulls it if it isn't in the local Docker engine, as a deployment does.
 # 2. Starts SQL Server on port 11435 (DATABASE_PORT), in the container deploy-azure-mssql, and sets up the demo's
 #    database with the demo's own scripts: a login for the migrate admin process which may only create schemas and
 #    tables, and one for the application, member of the role the migrate admin process grants access to.
@@ -19,9 +21,13 @@ if [ ! -d "$backend" ]; then
   git clone --quiet --depth 1 --branch "$version" https://github.com/the-backend-project/backend.git "$backend"
 fi
 demo=$backend/modules/apps/hello-world
-image=hello-world-api:$version
-docker build --platform linux/amd64 --build-arg NATIVE_IMAGE_OPTS="${NATIVE_IMAGE_OPTS:--Ob}" \
-  -f "$demo/api/Dockerfile" -t "$image" "$backend"
+if [ -n "${HELLO_WORLD_IMAGE:-}" ]; then
+  image=$HELLO_WORLD_IMAGE
+else
+  image=hello-world-api:$version
+  docker build --platform linux/amd64 --build-arg NATIVE_IMAGE_OPTS="${NATIVE_IMAGE_OPTS:--Ob}" \
+    -f "$demo/api/Dockerfile" -t "$image" "$backend"
+fi
 
 # The server the demo runs with, as its compose.yaml has it
 server=$(sed -n 's/^ *image: \(mcr\.microsoft\.com\/mssql\/.*\)$/\1/p' "$demo/compose.yaml" | head -n 1)

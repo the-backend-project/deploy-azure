@@ -61,8 +61,8 @@ linked with, and a launcher script which passes the port the Functions host choo
 - Java 25 and Maven 3.9 or later. The tests read the backend libraries from GitHub Packages, which needs a token
   with `read:packages` also for a public package: add it to `~/.m2/settings.xml` as the password of a server with the
   id `github`, with your GitHub user name.
-- [Docker](https://docs.docker.com/get-docker/), to build the image, build the deployment package from it, and push it
-  to the registry
+- [Docker](https://docs.docker.com/get-docker/), to pull or build the image, build the deployment package from it, and
+  push it to the registry
 - The [Pulumi CLI](https://www.pulumi.com/docs/iac/download-install/)
 - The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), logged in with `az login` to a subscription
   where you may create role assignments, for example as Owner. Pulumi uses the same login. The user or service
@@ -108,18 +108,13 @@ The deployment has been tested in `swedencentral`.
 
 ## Deploying the hello world demo
 
-Build the image of the [demo](https://the-backend-project.github.io/backend/hello-world/) for the platform Azure Functions runs on, in a checkout of
-[the backend project](https://github.com/the-backend-project/backend):
-
-```shell
-docker build --platform linux/amd64 -f modules/apps/hello-world/api/Dockerfile -t hello-world-api .
-```
-
-On an arm64 machine, such as a Mac with Apple Silicon, the build is emulated, and the native image takes long to
-build: around 50 minutes with QEMU emulation, even with `--build-arg NATIVE_IMAGE_OPTS=-Ob`, which builds a less
-optimized image faster. Emulating with Rosetta instead, if your Docker supports it, e.g. in the virtual machine
-settings of Docker Desktop or Rancher Desktop, should be considerably faster. Building on an amd64 machine avoids
-emulation altogether.
+A [release](https://github.com/the-backend-project/backend/releases) of the backend project, from 0.6.0 on, publishes
+the image of the [demo](https://the-backend-project.github.io/backend/hello-world/) for the platform Azure Functions
+runs on, as `ghcr.io/the-backend-project/hello-world-api` (see
+[the images of a release](https://the-backend-project.github.io/backend/deployment/#the-images-of-a-release)). Pin
+it by its digest, which the summary of the release's run of the workflow
+[Publish package to GitHub Packages](https://github.com/the-backend-project/backend/actions/workflows/maven-deploy.yml)
+lists, as a tag can be pushed again. The images are public, so pulling them needs no login.
 
 Build the Pulumi program, in a checkout of this repository:
 
@@ -132,31 +127,45 @@ Then, in the same directory, create a stack, configure it, and deploy:
 ```shell
 pulumi stack init hello-world
 pulumi config set azure-native:location swedencentral
-pulumi config set image hello-world-api
+pulumi config set image ghcr.io/the-backend-project/hello-world-api@sha256:<digest>
 pulumi up
 ```
 
-Choose a region as described in [Regions](#regions). When done, `pulumi stack output url` is the address of the demo.
-`pulumi destroy` deletes everything again.
+Choose a region as described in [Regions](#regions). The deployment pulls the image for `linux/amd64` if it isn't in
+the local Docker engine, also on an arm64 machine. When done, `pulumi stack output url` is the address of the demo.
+`pulumi destroy` deletes everything again. To deploy another release, set `image` to its digest and run `pulumi up`
+again, which migrates the database and deploys the new image.
+
+### Building the image yourself
+
+Instead of a published image, build one for the platform Azure Functions runs on, in a checkout of
+[the backend project](https://github.com/the-backend-project/backend), such as of a commit no release has:
+
+```shell
+docker build --platform linux/amd64 -f modules/apps/hello-world/api/Dockerfile -t hello-world-api .
+```
+
+and set `image` to it, with `pulumi config set image hello-world-api`. On an arm64 machine, such as a Mac with Apple
+Silicon, the build is emulated, and the native image takes long to build: around 50 minutes with QEMU emulation, even
+with `--build-arg NATIVE_IMAGE_OPTS=-Ob`, which builds a less optimized image faster. Emulating with Rosetta instead,
+if your Docker supports it, e.g. in the virtual machine settings of Docker Desktop or Rancher Desktop, should be
+considerably faster. Building on an amd64 machine avoids emulation altogether. A new image built with the same tag is
+deployed by running `pulumi up` again.
 
 ## Deploying the identity provider
 
 The [identity provider](https://the-backend-project.github.io/backend/identity-provider/) is deployed the same way, with its issuer set to the URL of
-the function app, and its signing keys and bootstrap client kept as secrets in the stack configuration. Build its image,
-in a checkout of the backend project:
+the function app, and its signing keys and bootstrap client kept as secrets in the stack configuration. A release
+publishes its image as `ghcr.io/the-backend-project/identity-provider-api`, which is pinned by digest as above. With the
+Pulumi program built as above, in a checkout of this repository:
 
 ```shell
-docker build --platform linux/amd64 -f modules/apps/identity-provider/api/Dockerfile -t identity-provider-api .
-```
-
-Then, with the Pulumi program built as above, in a checkout of this repository:
-
-```shell
+image=ghcr.io/the-backend-project/identity-provider-api@sha256:<digest>
 pulumi stack init identity-provider
 pulumi config set azure-native:location swedencentral
-pulumi config set image identity-provider-api
+pulumi config set image "$image"
 pulumi config set --path 'urlEnvironment[0]' ISSUER
-docker run --rm --platform linux/amd64 identity-provider-api generate-key | tr -d '\n' \
+docker run --rm --platform linux/amd64 "$image" generate-key | tr -d '\n' \
   | pulumi config set --secret --path secretEnvironment.SIGNING_KEYS
 pulumi config set --secret --path secretEnvironment.BOOTSTRAP_CLIENT_ID admin
 openssl rand -hex 32 | tr -d '\n' | pulumi config set --secret --path secretEnvironment.BOOTSTRAP_CLIENT_SECRET
@@ -175,6 +184,13 @@ secrets such as `UPSTREAM_CLIENT_SECRET` in `secretEnvironment`, and clients to 
 has no file for `CLIENTS_FILE`. The bootstrap client id is not secret, but is in
 `secretEnvironment` along with its secret, as the identity provider requires both or none, also when it migrates. To rotate the signing keys, set `SIGNING_KEYS` again and
 run `pulumi up`, which restarts the identity provider with the new keys.
+
+To build the image yourself instead, as for [the demo](#building-the-image-yourself), in a checkout of the backend
+project, set `image` to `identity-provider-api` above:
+
+```shell
+docker build --platform linux/amd64 -f modules/apps/identity-provider/api/Dockerfile -t identity-provider-api .
+```
 
 ## Deploying another application
 
@@ -457,7 +473,7 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 
 | Key | Default | Description |
 |---|---|---|
-| `image` | | Local container image of the application, built for `linux/amd64` |
+| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
 | `database` | `true` | Whether the application has a database. With `false`, the settings of the database, from `migrateArgs` to `databaseUseFreeLimit`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
@@ -572,7 +588,8 @@ backend libraries in `backend.version` of the pom:
   the image's migrate admin process, logged in as a user which may only create schemas and tables, builds the function
   package from the image and runs it with its launcher on the port the Functions host would give it. It is skipped
   unless run by `bin/test-hello-world.sh`, which builds the demo's image from the release's tag, starts SQL Server with
-  the demo's database on port 11435, and runs `mvn verify` with it. The package runs on the machine itself, which must
+  the demo's database on port 11435, and runs `mvn verify` with it. With `HELLO_WORLD_IMAGE` set to the image the
+  release published, the script tests that instead, and the test pulls it as a deployment does. The package runs on the machine itself, which must
   be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
 
 The tests log in to the database with passwords, where Azure uses managed identities, and don't deploy to Azure.
