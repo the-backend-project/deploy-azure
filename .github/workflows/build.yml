@@ -6,34 +6,26 @@ on:
   pull_request:
     branches: [ "main" ]
 
-# GITHUB_TOKEN reads the backend libraries, which the tests use, from GitHub Packages
 permissions:
   contents: read
-  packages: read
 
 jobs:
-  # The tests, with HelloWorldTest deploying the hello world demo of the release of the backend libraries in the pom
-  # locally, the way the deployment to Azure does: bin/test-hello-world.sh builds its image, starts SQL Server with its
-  # database and runs mvn verify. The runner is linux/amd64, as Azure Functions is, so the function package runs on it.
+  # The tests, with TestApplicationTest deploying the test application of this repository locally, the way the
+  # deployment to Azure does: bin/test-application.sh builds its image, starts SQL Server with its database and runs
+  # mvn verify. The runner is linux/amd64, as Azure Functions is, so the function package runs on it.
   build:
     runs-on: ubuntu-latest
     # Fails a hanging build, e.g. a database that doesn't start, rather than waiting for GitHub's limit of 6 hours. The
-    # native image of the demo takes 5 to 6½ minutes to build.
+    # native image of the test application takes about a minute to build.
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      # Writes a settings.xml with the server github, whose credentials are the token of the job
       - name: Set up Java
         uses: actions/setup-java@v6
         with:
           java-version: '25'
           distribution: 'temurin'
           cache: maven
-          server-id: github
-          server-username: GITHUB_ACTOR
-          server-password: GITHUB_TOKEN
-      - name: Build and test, deploying the hello world demo locally
-        run: bin/test-hello-world.sh -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and test, deploying the test application locally
+        run: bin/test-application.sh -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true
