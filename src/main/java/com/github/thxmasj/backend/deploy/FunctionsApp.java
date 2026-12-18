@@ -110,6 +110,9 @@ import java.util.stream.Stream;
 /// in the database. The migrate admin process may only create schemas and tables, so code from the image never runs
 /// with the rights of the administrator.
 ///
+/// The secret environment variables of the application, see [FunctionsAppArgs.Environment#secrets()], are kept in a
+/// Key Vault of its own, and its app settings refer to them, see [SecretVault].
+///
 /// What the application writes to stdout is collected by Application Insights, and the events it writes for
 /// monitoring raise alerts in Azure Monitor by their severity, see [EventAlert].
 public class FunctionsApp extends ComponentResource {
@@ -149,6 +152,8 @@ public class FunctionsApp extends ComponentResource {
   private final Output<String> functionAppName;
   private final Optional<Output<String>> databaseServer;
   private final Optional<Output<String>> databaseName;
+  private final Output<String> keyVaultName;
+  private final Output<String> keyVaultUri;
 
   /// An application whose function app is named here, see [FunctionsAppName]
   ///
@@ -196,8 +201,13 @@ public class FunctionsApp extends ComponentResource {
     Map<String, Output<String>> appEnvironment = new LinkedHashMap<>();
     // Resources the deployment of the package waits for, besides the function app's access to its storage
     List<Resource> deployDependencies = new ArrayList<>();
-    // The identity the application logs in to the database as, if it has one
-    UserAssignedIdentity identity = null;
+    // The identity the application reads its secrets as, and logs in to the database as, if it has one. It is
+    // user-assigned, rather than the function app's system-assigned identity, as its client id is needed to create its
+    // database user, and its access to the secrets must be granted before the function app resolves them.
+    var identity = new UserAssignedIdentity(name, UserAssignedIdentityArgs.builder()
+        .resourceGroupName(group.name())
+        .build(), child());
+    var vault = new SecretVault(name, group.name(), identity.principalId(), environmentArgs.secrets(), this);
 
     // Database
 
@@ -206,11 +216,6 @@ public class FunctionsApp extends ComponentResource {
       databaseServer = Optional.empty();
       databaseName = Optional.empty();
     } else {
-      // The identity the application logs in to the database as. It is user-assigned, rather than the function app's
-      // system-assigned identity, as its client id is needed to create its database user.
-      identity = new UserAssignedIdentity(name, UserAssignedIdentityArgs.builder()
-          .resourceGroupName(group.name())
-          .build(), child());
       String deployerIp = db.deployerIp() != null ? db.deployerIp() : publicIp();
       DatabaseAdministrator administrator = db.administrator() != null
           ? db.administrator()
@@ -393,12 +398,13 @@ public class FunctionsApp extends ComponentResource {
     settings.add(setting("AzureWebJobsStorage__accountName", storage.name()));
     settings.add(setting("APPLICATIONINSIGHTS_CONNECTION_STRING", insights.connectionString()));
     appEnvironment.forEach((key, value) -> settings.add(setting(key, value)));
-    if (identity != null) {
+    if (db != null) {
       settings.add(setting("DATABASE_AUTHENTICATION", Output.of("ActiveDirectoryManagedIdentity")));
       settings.add(setting("DATABASE_USER", identity.clientId()));
     }
 
-    Output<List<NameValuePairArgs>> secretSettings = environmentArgs.secrets().applyValue(e -> e.entrySet().stream()
+    // The secrets are kept in the vault, and the app settings refer to them
+    Output<List<NameValuePairArgs>> secretSettings = vault.references().applyValue(e -> e.entrySet().stream()
         .map(s -> NameValuePairArgs.builder().name(s.getKey()).value(s.getValue()).build())
         .toList());
 
@@ -408,13 +414,13 @@ public class FunctionsApp extends ComponentResource {
         .kind("functionapp,linux")
         .serverFarmId(plan.id())
         .httpsOnly(true)
-        // The system-assigned identity accesses the storage account, and the user-assigned one the database
-        .identity(identity == null
-            ? ManagedServiceIdentityArgs.builder().type(ManagedServiceIdentityType.SystemAssigned).build()
-            : ManagedServiceIdentityArgs.builder()
-                .type(ManagedServiceIdentityType.SystemAssigned_UserAssigned)
-                .userAssignedIdentities(identity.id().applyValue(List::of))
-                .build())
+        // The system-assigned identity accesses the storage account, and the user-assigned one the secrets and the
+        // database
+        .identity(ManagedServiceIdentityArgs.builder()
+            .type(ManagedServiceIdentityType.SystemAssigned_UserAssigned)
+            .userAssignedIdentities(identity.id().applyValue(List::of))
+            .build())
+        .keyVaultReferenceIdentity(identity.id())
         .siteConfig(Output.tuple(Output.all(settings), secretSettings).applyValue(s -> SiteConfigArgs.builder()
             .appSettings(Stream.concat(s.t1.stream(), s.t2.stream()).toList())
             .minTlsVersion("1.2")
@@ -436,7 +442,7 @@ public class FunctionsApp extends ComponentResource {
                 .maximumInstanceCount(args.scale().maximumInstanceCount())
                 .build())
             .build())
-        .build(), child());
+        .build(), child(vault.access()));
     var storageAccess = new RoleAssignment(name + "-storage", RoleAssignmentArgs.builder()
         .scope(storage.id())
         .roleDefinitionId(roleDefinition(STORAGE_BLOB_DATA_OWNER))
@@ -460,12 +466,16 @@ public class FunctionsApp extends ComponentResource {
     });
     this.resourceGroupName = group.name();
     this.functionAppName = app.name();
+    this.keyVaultName = vault.name();
+    this.keyVaultUri = vault.uri();
     Map<String, Output<?>> outputs = new LinkedHashMap<>();
     outputs.put("url", url);
     outputs.put("resourceGroupName", resourceGroupName);
     outputs.put("functionAppName", functionAppName);
     databaseServer.ifPresent(server -> outputs.put("databaseServer", server));
     databaseName.ifPresent(database -> outputs.put("databaseName", database));
+    outputs.put("keyVaultName", keyVaultName);
+    outputs.put("keyVaultUri", keyVaultUri);
     registerOutputs(outputs);
   }
 
@@ -479,6 +489,16 @@ public class FunctionsApp extends ComponentResource {
 
   public Output<String> functionAppName() {
     return functionAppName;
+  }
+
+  /// The name of the Key Vault which keeps the secret environment variables of the application
+  public Output<String> keyVaultName() {
+    return keyVaultName;
+  }
+
+  /// The URI of the Key Vault which keeps the secret environment variables of the application
+  public Output<String> keyVaultUri() {
+    return keyVaultUri;
   }
 
   /// The host name of the database server, or empty for an application without a database
