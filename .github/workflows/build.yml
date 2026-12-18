@@ -21,11 +21,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      # Restores the Maven repository of the build, which a step after the build saves (see "Maven in CI" in the README of
+      # the-backend-project/agents). The build reads nothing from GitHub Packages, so it needs no credentials.
+      - name: Set up Maven
+        uses: the-backend-project/agents/.github/actions/set-up-maven@main
         with:
-          java-version: '25'
-          distribution: 'temurin'
-          cache: maven
+          servers: ''
       - name: Build and test, deploying the test application locally
         run: bin/test-application.sh -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true
+      # Only on main and after the build succeeded, and only when the poms changed, as a cache is never overwritten
+      - name: Save the Maven repository
+        uses: the-backend-project/agents/.github/actions/save-maven-repository@main
