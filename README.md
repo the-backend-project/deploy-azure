@@ -15,20 +15,26 @@ does that for an application without a database, and no more (see [Building and 
 
 ## What is deployed
 
-All resources are created in a resource group of their own. Those marked † are created only for an application with a
-database, which is the default (see [An application without a database](#an-application-without-a-database)):
+The application's resources are created in a resource group of their own. Those marked † are created only for an
+application with a database, which is the default (see [An application without a database](#an-application-without-a-database)).
+Those marked ‡ may be shared by several applications, each deployed by a stack of its own, and are created by the stack
+unless it is given those of another stack (see [Sharing a database and a registry](#sharing-a-database-and-a-registry)):
 
-- † An Azure SQL server with a serverless database, and firewall rules letting through Azure services and the
-  deploying machine. The server allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
+- ‡ An Azure SQL server with a serverless database, in a resource group of their own, and a firewall rule letting
+  through Azure services. The server allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
   only, so there are no passwords. Its administrator is the user or service principal the Azure CLI is logged in as.
+  Each application has a schema, a role and users of its own in the database.
+- † A firewall rule of the application on the database server, letting through the deploying machine.
 - A function app on the Flex Consumption plan, with a storage account for the Functions host and the deployment
   package, which the app accesses with its system-assigned managed identity.
 - A user-assigned managed identity, which the application reads its secrets as, and logs in to the database as.
 - A Key Vault, which keeps the secret environment variables of the application, `secretEnvironment`. The app settings
   of the function app are [Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references)
   to them, which the Functions host resolves with the user-assigned identity. See [Secrets](#secrets).
-- † Another user-assigned managed identity, which the migrate admin process logs in to the database as, and a
-  container registry of the Basic tier, which it pulls the application's image from.
+- † Another user-assigned managed identity, which the migrate admin process logs in to the database as, and pulls the
+  application's image from the registry as.
+- ‡ A container registry of the Basic tier, in a resource group of its own, which the migrate admin process pulls the
+  application's image from. Each application's images are in a repository named after it.
 - † A container group in Azure Container Instances, which runs the migrate admin process once for each image.
 - Application Insights with a Log Analytics workspace, which collects what the application writes to stdout.
 - Alert rules in Azure Monitor on the [lines the application writes for monitoring](#the-lines-for-monitoring), one for
@@ -40,9 +46,9 @@ database, which is the default (see [An application without a database](#an-appl
 Deploying then runs three steps:
 
 1. Provisions the database, from the deploying machine: contained database users for the managed identities of the
-   application and of the migrate admin process, and the role which the migrate admin process grants access to the
-   schema. This is the counterpart of the `database/init-*.sql` of the apps for local runs.
-2. Pushes the application's image to the registry, and runs the migrate admin process from it in Azure Container
+   application and of the migrate admin process, named after the application, and the role which the migrate admin
+   process grants access to the schema. This is the counterpart of the `database/init-*.sql` of the apps for local runs.
+2. Pushes the application's image to its repository in the registry, and runs the migrate admin process from it in Azure Container
    Instances, as its managed identity. The deploying machine waits for it to exit, and prints what it wrote.
 3. Deploys the application to the function app.
 
@@ -85,7 +91,7 @@ The deployment sets these environment variables:
 | `PORT` | The port to serve HTTP on. Set for the application, not the migrate admin process. |
 | `DATABASE_HOST` | The host name of the Azure SQL server |
 | `DATABASE_NAME` | The name of the database |
-| `DATABASE_SCHEMA` | `databaseSchema` of the configuration, if it is set. Otherwise the application uses a schema of its own choosing. |
+| `DATABASE_SCHEMA` | `databaseSchema` of the configuration, which is required for an application with a database, so that applications sharing a database each keep to a schema of their own |
 | `DATABASE_AUTHENTICATION` | `ActiveDirectoryManagedIdentity`: log in to the database with an access token of a managed identity, for the resource `https://database.windows.net/` (see [Microsoft Entra authentication](#microsoft-entra-authentication)) |
 | `DATABASE_USER` | The client id of the managed identity to log in as, one for the application and another for the migrate admin process. The application runs in Azure Functions, and the migrate admin process in Azure Container Instances, which give it the tokens of the identity in different ways (see [Tokens in the application](#tokens-in-the-application)). |
 | `DATABASE_ROLE` | The role which the migrate admin process grants access to the schema, and which the application's user is member of. Set for the migrate admin process, not the application. |
@@ -201,6 +207,7 @@ Then, in the same directory, create a stack, configure it, and deploy:
 pulumi stack init hello-world
 pulumi config set azure-native:location swedencentral
 pulumi config set image ghcr.io/the-backend-project/hello-world-api@sha256:<digest>
+pulumi config set databaseSchema hello_world
 pulumi up
 ```
 
@@ -237,6 +244,7 @@ image=ghcr.io/the-backend-project/identity-provider-api@sha256:<digest>
 pulumi stack init identity-provider
 pulumi config set azure-native:location swedencentral
 pulumi config set image "$image"
+pulumi config set databaseSchema identity_provider
 pulumi config set --path 'urlEnvironment[0]' ISSUER
 docker run --rm --platform linux/amd64 "$image" generate-key | tr -d '\n' \
   | pulumi config set --secret --path secretEnvironment.SIGNING_KEYS
@@ -273,6 +281,36 @@ Another application is deployed the same way, as long as it does what is describ
 Other environment variables are set with `environment`, secret ones with `secretEnvironment`, and those which are to
 hold the URL of the application with `urlEnvironment`. Use one stack per application and environment, and pick a
 `name` for each, as names of Azure SQL servers and function apps must be globally unique. Pulumi adds a random suffix.
+`databaseSchema` names the schema of the application's tables, the one it uses by default, as the apps of the backend
+project take it from `DATABASE_SCHEMA`: `hello_world` for the hello world demo, for example.
+
+### Sharing a database and a registry
+
+Each stack of an application with a database creates a database server, a database and a container registry by
+default, and exports their resource ids as `databaseId` and `containerRegistryId`. Several applications, such as those
+of [ncpeh-demo](https://github.com/the-backend-project/ncpeh-demo), can share them instead: the stack of one creates
+them, and the stacks of the others set `databaseId` and `containerRegistryId` to its outputs, as with
+[Event Hubs](#kafka-on-event-hubs). Each may be shared without the other.
+
+```shell
+pulumi config set databaseId "$(pulumi stack output databaseId --stack <first stack>)"
+pulumi config set containerRegistryId "$(pulumi stack output containerRegistryId --stack <first stack>)"
+pulumi config set databaseSchema portal
+pulumi config set databaseRole Portal
+```
+
+Each application keeps a schema, a role, users and managed identities of its own in the shared database, as the apps
+do in a shared local database, so give each a `databaseSchema` and a `databaseRole` no other application uses. Its
+users are named after the application, its `name`, and its migrate admin process gets `AcrPull` on the registry. The
+settings of the database itself, from `databaseCollation` to `databaseMaxSize`, are those of the stack which creates
+it, and are ignored by the others. Each stack lets the machine deploying it through the database firewall with a rule
+of its own. The stack which created the database and the registry must be destroyed last, as destroying it deletes
+them, and with them the data of every application.
+
+Sharing saves the fixed price of a registry for every application but one, and the storage of a database, which is
+billed by its maximum size, 32 GB unless `databaseMaxSize` says otherwise. A request which goes through several
+applications wakes one database instead of one for each, and a subscription's one free database
+(`databaseUseFreeLimit`) can then serve all of them. What it costs is in [Limitations](#limitations).
 
 ### An application without a database
 
@@ -284,11 +322,11 @@ until it gives up. Deploy it without a database:
 pulumi config set database false
 ```
 
-The stack then has none of the resources marked † in [What is deployed](#what-is-deployed): no database server,
+The stack then has none of the resources marked † or ‡ in [What is deployed](#what-is-deployed): no database server,
 database, firewall rules, managed identity of the migrate admin process, container registry or migrate admin process.
 The function app has no `DATABASE_*` app settings, the package is deployed without a
 migration, and the stack has no outputs `databaseServer` and `databaseName`. The settings of the database, from
-`migrateArgs` to `databaseUseFreeLimit` and `deployerIp` in [Configuration](#configuration), are ignored. Without the
+`migrateArgs` to `containerRegistryId` and `deployerIp` in [Configuration](#configuration), are ignored. Without the
 registry, an application which isn't used costs nothing, but for the storage and logs it keeps.
 
 ## Kafka on Event Hubs
@@ -448,13 +486,13 @@ repository:
 The component takes a name, which its resources are named after, and `FunctionsAppArgs`, built with
 `FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image has a default, the same as in
 [Configuration](#configuration) but for the database, and the settings are in groups, each a record with a builder of
-its own, which a static method named after the group starts, e.g. `FunctionsAppArgs.Database.database()`:
+its own, which a static method named after the group starts, e.g. `FunctionsAppArgs.Scale.scale()`:
 
 | Group | Settings |
 |---|---|
 | `FunctionsAppArgs` | `image`, `workDirectory` |
 | `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration, and `outputs` |
-| `Database` | `migrateArgs`, `role`, `schema`, `collation`, `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `administrator`, `deployerIp` |
+| `Database` | `schema`, `databaseId`, `registryId`, which its builder `database(schema, databaseId, registryId)` is given, and `migrateArgs`, `role`, `deployerIp` |
 | `Scale` | `instanceMemory`, `maximumInstanceCount` |
 | `Alerts` | `emails`, `frequency` |
 | `Functions` | `definitions`, `hostExtensions` |
@@ -466,8 +504,13 @@ constructors of the records, which change when a setting is added. Their methods
 reads the settings from the stack configuration.
 
 Unlike the stack configuration, the component gives an application no database unless the builder of
-`FunctionsAppArgs` is given one, `database(database())` for the defaults (see
-[An application without a database](#an-application-without-a-database)). The component's `databaseServer()` and
+`FunctionsAppArgs` is given one (see [An application without a database](#an-application-without-a-database)). It
+creates no database or registry of its own either: the program creates them with the components `SqlDatabase` and
+`ContainerRegistry`, or takes those of another stack, and gives the application their resource ids, `databaseId()` and
+`registryId()`, along with its schema. Several applications given the same ids share them (see
+[Sharing a database and a registry](#sharing-a-database-and-a-registry)). The settings of the database, `collation`,
+`minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `maxSize` and `administrator`, are in
+`SqlDatabaseArgs`, built with `SqlDatabaseArgs.sqlDatabaseArgs()`. The component's `databaseServer()` and
 `databaseName()` are empty without a database. `keyVaultName()` and `keyVaultUri()` are the vault of the secrets, see
 [Secrets](#secrets).
 
@@ -475,9 +518,12 @@ Unlike the stack configuration, the component gives an application no database u
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
+import static com.github.thxmasj.backend.deploy.SqlDatabaseArgs.sqlDatabaseArgs;
 
+var db = new SqlDatabase("hello-world-db", sqlDatabaseArgs().autoPauseDelay(-1).build(), ComponentResourceOptions.Empty);
+var registry = new ContainerRegistry("hello-world-registry", ComponentResourceOptions.Empty);
 var app = new FunctionsApp("hello-world", functionsAppArgs("hello-world-api")
-    .database(database().autoPauseDelay(-1))
+    .database(database("hello_world", db.databaseId(), registry.registryId()))
     .alerts(alerts().emails(List.of("ops@example.com")))
     .build(), ComponentResourceOptions.Empty);
 ctx.export("url", app.url());
@@ -490,17 +536,18 @@ the host name, without a slash at the end, so that a path can be added. `outputs
 variables whose values are outputs of other resources, such as these URLs; like `variables`, they are set for the
 application and the migrate admin process, where `secrets` are set for the application only. Here an identity provider
 knows the redirect URI of the client of another application, which knows the identity provider as its issuer
-(`clients` stands for the program's own method building the identity provider's `CLIENTS`):
+(`clients` stands for the program's own method building the identity provider's `CLIENTS`), and both share the database
+and registry of the example above:
 
 ```java
 var idpName = new FunctionsAppName("identity-provider", ComponentResourceOptions.Empty);
 var portalName = new FunctionsAppName("portal", ComponentResourceOptions.Empty);
 var idp = new FunctionsApp(idpName, functionsAppArgs("identity-provider-api")
-    .database(database())
+    .database(database("identity_provider", db.databaseId(), registry.registryId()).role("IdentityProvider"))
     .environment(environment().outputs(Map.of("CLIENTS", clients(portalName.url().applyValue(u -> u + "/callback")))))
     .build(), ComponentResourceOptions.Empty);
 var portal = new FunctionsApp(portalName, functionsAppArgs("portal-api")
-    .database(database())
+    .database(database("portal", db.databaseId(), registry.registryId()).role("Portal"))
     .environment(environment().outputs(Map.of("ISSUER", idpName.url())))
     .build(), ComponentResourceOptions.Empty);
 ```
@@ -523,7 +570,7 @@ Event Hubs is added by components of its own, which `Main` combines with `Functi
 var access = new EventHubsAccess("portal", eventHubs.namespaceId(), ComponentResourceOptions.Empty);
 var trigger = new KafkaTrigger("disclosures", "ncpeh.disclosures", "ncpeh-portal");
 var args = functionsAppArgs("ncpeh-portal")
-    .database(database())
+    .database(database("portal", db.databaseId(), registry.registryId()).role("Portal"))
     // and the application's own KAFKA_* variables in the secrets, if it has Kafka clients
     .environment(environment().secrets(access.triggerEnvironment()))
     .functions(functions().definitions(List.of(trigger.definition())).hostExtensions(KafkaTrigger.HOST_EXTENSIONS))
@@ -550,8 +597,8 @@ Pulumi uses, which is the same. Provisioning logs in as the administrator with a
 | Step | Runs | Where | Logs in to the database as | May |
 |---|---|---|---|---|
 | Provisioning | `ProvisionDatabase` of deploy-azure | The deploying machine | The server administrator | Anything |
-| Migration | The application's image, with `migrateArgs` | Azure Container Instances | The user `migrate`, a managed identity | Create schemas and tables, and grant access to what it owns |
-| The application | The application's image | The function app | The user `app`, a managed identity | What the migrate admin process granted its role |
+| Migration | The application's image, with `migrateArgs` | Azure Container Instances | The user `<name>-migrate`, a managed identity | Create schemas and tables, and grant access to what it owns |
+| The application | The application's image | The function app | The user `<name>`, a managed identity | What the migrate admin process granted its role |
 
 The migrate admin process runs in Azure because the deploying machine can't get tokens for a managed identity: Azure
 gives them to the resources the identity is assigned to only. Its identity pulls the image from the registry with the
@@ -559,9 +606,14 @@ gives them to the resources the identity is assigned to only. Its identity pulls
 `migrate` services of the apps have for local runs. It owns the schemas it creates, which lets it create tables in them
 and grant the application's role access to them.
 
+`<name>` is the application's `name`, as the database may be shared with other applications. Provisioning changes the
+application's own users, role and schema only, `databaseSchema`.
+
 Stacks deployed before the migrate admin process had an identity of its own migrated as the administrator, so `dbo`
-owns their schemas. Provisioning transfers every schema `dbo` owns, but `dbo` itself, to the user `migrate`, which then
-verifies and grants them as it does those it created. The permissions granted on the tables are kept.
+owns their schemas. Provisioning transfers the application's schema to the user `<name>-migrate`, if `dbo` owns it,
+which then verifies and grants it as it does those it created. The permissions granted on the tables are kept. Stacks
+deployed before the users were named after the application have the users `app` and `migrate`, which provisioning
+renames.
 
 ### The database users of the managed identities
 
@@ -569,15 +621,15 @@ The application logs in as a user-assigned managed identity, which the deploymen
 and the migrate admin process as another. Their database users are created by the provisioning step with
 
 ```sql
-CREATE USER [app] WITH SID = <the client id of the identity>, TYPE = E
+CREATE USER [<name>] WITH SID = <the client id of the identity>, TYPE = E
 ```
 
 rather than `CREATE USER ... FROM EXTERNAL PROVIDER`. That would have the server look the identity up in Microsoft
 Graph, which requires giving the server's own identity permissions in Entra ID, such as the Directory Readers role.
 With the client id as the SID, nothing is looked up. This is why the identity is user-assigned: the client id of the
 function app's system-assigned identity is not known to the deployment. If an identity is replaced, and with it its
-client id, the provisioning step creates the user again, and hands the schemas the user `migrate` owned on to the new
-one.
+client id, the provisioning step creates the user again, and hands the schemas the user `<name>-migrate` owned on to
+the new one.
 
 ### Tokens in the application
 
@@ -623,18 +675,21 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 |---|---|---|
 | `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
-| `database` | `true` | Whether the application has a database. With `false`, the settings of the database, from `migrateArgs` to `databaseUseFreeLimit`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
+| `database` | `true` | Whether the application has a database. With `false`, the settings of the database, from `migrateArgs` to `containerRegistryId`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
 | `environment` | `{}` | Additional environment variables for the application and the migrate admin process |
 | `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and kept in a Key Vault, which the app settings refer to. See [Secrets](#secrets). |
 | `urlEnvironment` | `[]` | Environment variables for the application and the migrate admin process set to the URL of the application, `https://` and its host name without a trailing slash |
-| `databaseRole` | `App` | Role given access to the schema by the migrate admin process, and to the application's user |
-| `databaseSchema` | | Schema holding the state machine's tables. Defaults to the application's default. |
-| `databaseCollation` | `Norwegian_100_CS_AS_SC_UTF8` | Collation of the database |
+| `databaseRole` | `App` | Role given access to the schema by the migrate admin process, and to the application's user. Not used by another application sharing the database. |
+| `databaseSchema` | | Schema holding the state machine's tables, required for an application with a database. Not used by another application sharing the database. |
+| `databaseCollation` | `Norwegian_100_CS_AS_SC_UTF8` | Collation of the database. This and the settings of the database below, to `databaseMaxSize`, apply when the stack creates the database. |
 | `databaseMinCapacity` | `0.5` | Minimum number of vCores of the database while it is not paused |
 | `databaseMaxCapacity` | `1` | Maximum number of vCores of the database |
 | `databaseAutoPauseDelay` | `60` | Minutes without connections before the database pauses, at least 15, or `-1` to never pause |
 | `databaseUseFreeLimit` | `false` | Whether to use the [free Azure SQL Database offer](https://learn.microsoft.com/azure/azure-sql/database/free-offer), of which a subscription has one. The database pauses for the rest of the month when the free limit is used up. |
+| `databaseMaxSize` | `0` | Maximum size of the database in GB, which its storage is billed by, or `0` for Azure's default, 32 GB |
+| `databaseId` | Created | Resource id of the database of another stack, its output `databaseId`, which the application shares. See [Sharing a database and a registry](#sharing-a-database-and-a-registry). |
+| `containerRegistryId` | Created | Resource id of the container registry of another stack, its output `containerRegistryId`, which the application shares |
 | `instanceMemory` | `512` | Memory in MB of each instance of the function app: 512, 2048 or 4096 |
 | `maximumInstanceCount` | `10` | Maximum number of instances the function app scales out to |
 | `alertEmails` | `[]` | Email addresses notified of the [alerts](https://the-backend-project.github.io/backend/monitoring/#alerts) on events of severity warning, error and critical. With none, the alerts are seen in Azure Monitor only. |
@@ -685,8 +740,14 @@ az monitor app-insights query \
 - **Resuming a paused database is slow.** The first connection to a paused database waits until it has resumed, which
   can take a minute, while the Functions host expects the application to start within 30 to 60 seconds. The first
   requests after a pause may therefore fail. Set `databaseAutoPauseDelay` to `-1` to keep the database running.
-- **The database administrator is a single principal.** The server's Entra administrator is whoever deploys. To let
-  others administer the database, a group would be the administrator instead, but that is not configurable.
+- **The database administrator is a single principal.** The server's Entra administrator is whoever deploys the stack
+  creating it. To let others administer the database, a group would be the administrator instead, but that is not
+  configurable. The stacks sharing a database provision it as the administrator, so they must be deployed with the
+  same login.
+- **A shared database is shared in everything.** The applications sharing a database share its vCores, up to
+  `databaseMaxCapacity`, and its size: one application's load slows the others, and when the database pauses, resumes
+  or fails, it does so for all of them. Its users and roles are separate, but its administrator, firewall and backups
+  are the same. Applications which must not affect each other need a database each.
 - **A secret removed is kept for 7 days.** Removing a variable from `secretEnvironment` deletes its secret, which Key
   Vault keeps as deleted for 7 days. Adding it again within that time fails, as the name is taken, unless the deleted
   secret is purged first with `az keyvault secret purge`.
@@ -697,8 +758,8 @@ az monitor app-insights query \
   database would avoid that, at a cost.
 - **The deploying machine needs access.** Provisioning runs on the deploying machine, which must reach the database on
   port 1433.
-- **The registry costs, and keeps every image.** Unlike the rest of the deployment, the container registry of an
-  application with a database does not scale to zero: the Basic tier has a fixed daily price, see
+- **The registry costs, and keeps every image.** Unlike the rest of the deployment, the container registry of
+  applications with a database does not scale to zero: the Basic tier has a fixed daily price, see
   [the pricing of Azure Container Registry](https://azure.microsoft.com/pricing/details/container-registry/), and
   includes 10 GB of storage. Each deployment of a new image
   pushes it to the registry, and nothing deletes the old ones. Delete them with `az acr repository delete` if the

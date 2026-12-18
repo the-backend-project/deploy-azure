@@ -20,8 +20,9 @@ import com.pulumi.azurenative.containerinstance.inputs.EnvironmentVariableArgs;
 import com.pulumi.azurenative.containerinstance.inputs.ImageRegistryCredentialArgs;
 import com.pulumi.azurenative.containerinstance.inputs.ResourceRequestsArgs;
 import com.pulumi.azurenative.containerinstance.inputs.ResourceRequirementsArgs;
-import com.pulumi.azurenative.containerregistry.Registry;
-import com.pulumi.azurenative.containerregistry.RegistryArgs;
+import com.pulumi.azurenative.containerregistry.ContainerregistryFunctions;
+import com.pulumi.azurenative.containerregistry.inputs.GetRegistryArgs;
+import com.pulumi.azurenative.containerregistry.outputs.GetRegistryResult;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentity;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentityArgs;
 import com.pulumi.azurenative.operationalinsights.Workspace;
@@ -30,17 +31,11 @@ import com.pulumi.azurenative.operationalinsights.enums.WorkspaceSkuNameEnum;
 import com.pulumi.azurenative.operationalinsights.inputs.WorkspaceSkuArgs;
 import com.pulumi.azurenative.resources.ResourceGroup;
 import com.pulumi.azurenative.resources.ResourceGroupArgs;
-import com.pulumi.azurenative.sql.Database;
-import com.pulumi.azurenative.sql.DatabaseArgs;
 import com.pulumi.azurenative.sql.FirewallRule;
 import com.pulumi.azurenative.sql.FirewallRuleArgs;
-import com.pulumi.azurenative.sql.Server;
-import com.pulumi.azurenative.sql.ServerArgs;
-import com.pulumi.azurenative.sql.enums.AdministratorType;
-import com.pulumi.azurenative.sql.enums.FreeLimitExhaustionBehavior;
-import com.pulumi.azurenative.sql.enums.MinimalTlsVersion;
-import com.pulumi.azurenative.sql.inputs.ServerExternalAdministratorArgs;
-import com.pulumi.azurenative.sql.inputs.SkuArgs;
+import com.pulumi.azurenative.sql.SqlFunctions;
+import com.pulumi.azurenative.sql.inputs.GetServerArgs;
+import com.pulumi.azurenative.sql.outputs.GetServerResult;
 import com.pulumi.azurenative.storage.BlobContainer;
 import com.pulumi.azurenative.storage.BlobContainerArgs;
 import com.pulumi.azurenative.storage.StorageAccount;
@@ -88,27 +83,30 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 /// An application built with the state machine, deployed to Azure Functions on the Flex Consumption plan with a
-/// serverless Azure SQL database, or without a database, see [FunctionsAppArgs#database()]. The application scales to
-/// zero, and so does the database after some time without connections.
+/// schema in a serverless Azure SQL database, or without a database, see [FunctionsAppArgs#database()]. The application
+/// scales to zero, and so does the database after some time without connections.
 ///
 /// The application is a container image like those of the apps, see [FunctionsAppArgs#image()]. It is run as a custom
-/// handler, see [FunctionPackage]. Deploying an application with a database runs these steps, which need the Docker CLI
-/// and the Azure CLI on the deploying machine, and the first one access to the database:
+/// handler, see [FunctionPackage]. The database, and the container registry for the migrate admin process, are not the
+/// application's own: they are created by [SqlDatabase] and [ContainerRegistry], and may be shared by several
+/// applications. Deploying an application with a database runs these steps, which need the Docker CLI and the Azure CLI
+/// on the deploying machine, and the first one access to the database:
 ///
-/// 1. [ProvisionDatabase] creates the database users of the application and of the migrate admin process, and the
-///    application's role.
-/// 2. The image is pushed to a container registry of the application, and run in Azure Container Instances to run the
-///    migrate admin process. The deploying machine waits for it to exit.
+/// 1. [ProvisionDatabase] creates the database users of the application and of the migrate admin process, named after
+///    the application, and the application's role.
+/// 2. The image is pushed to a repository of the application in the registry, and run in Azure Container Instances to
+///    run the migrate admin process. The deploying machine waits for it to exit.
 /// 3. The Azure CLI deploys the package to the function app.
 ///
 /// Each step runs again when its inputs change, for example the image for the last two steps. Deploying an application
 /// without a database runs the last step only, without access to a database.
 ///
 /// The database server allows Microsoft Entra authentication only. Its administrator is the principal the Azure CLI is
-/// logged in as, see [FunctionsAppArgs.Database#administrator()], and the first step logs in with its access token. The
-/// application and the migrate admin process log in as user-assigned managed identities of their own, which have users
-/// in the database. The migrate admin process may only create schemas and tables, so code from the image never runs
-/// with the rights of the administrator.
+/// logged in as when the database was created, see [SqlDatabaseArgs#administrator()], and the first step logs in with
+/// the access token of the principal deploying the application, which must be the same. The application and the
+/// migrate admin process log in as user-assigned managed identities of their own, which have users in the database.
+/// The migrate admin process may only create schemas and tables, so code from the image never runs with the rights of
+/// the administrator.
 ///
 /// The secret environment variables of the application, see [FunctionsAppArgs.Environment#secrets()], are kept in a
 /// Key Vault of its own, and its app settings refer to them, see [SecretVault].
@@ -121,8 +119,6 @@ public class FunctionsApp extends ComponentResource {
   private static final String STORAGE_BLOB_DATA_OWNER = "b7e6dc6d-f1e8-4753-8033-0f276bb0955b";
   /// AcrPull, which the migrate admin process needs on the registry to pull the image
   private static final String ACR_PULL = "7f951dda-4ed3-4680-a7ca-43fe172d538d";
-  private static final String DATABASE_USER = "app";
-  private static final String DATABASE_MIGRATION_USER = "migrate";
   /// Gets an access token for Azure SQL for the principal the Azure CLI is logged in as
   private static final String DATABASE_ACCESS_TOKEN = "DATABASE_ACCESS_TOKEN=$(az account get-access-token"
       + " --resource https://database.windows.net/ --query accessToken --output tsv) && export DATABASE_ACCESS_TOKEN && ";
@@ -213,61 +209,30 @@ public class FunctionsApp extends ComponentResource {
 
     if (db == null) {
       appEnvironment.putAll(givenEnvironment);
-      databaseServer = Optional.empty();
-      databaseName = Optional.empty();
+      this.databaseServer = Optional.empty();
+      this.databaseName = Optional.empty();
     } else {
       String deployerIp = db.deployerIp() != null ? db.deployerIp() : publicIp();
-      DatabaseAdministrator administrator = db.administrator() != null
-          ? db.administrator()
-          : DatabaseAdministrator.azureCli();
-      var server = new Server(name, ServerArgs.builder()
-          .resourceGroupName(group.name())
-          .version("12.0")
-          .administrators(AuthorizationFunctions.getClientConfig().applyValue(c ->
-              ServerExternalAdministratorArgs.builder()
-                  .administratorType(AdministratorType.ActiveDirectory)
-                  .azureADOnlyAuthentication(true)
-                  .login(administrator.login())
-                  .principalType(administrator.principalType())
-                  .sid(c.objectId())
-                  .tenantId(c.tenantId())
-                  .build()))
-          .minimalTlsVersion(MinimalTlsVersion._1_2)
-          .build(), child());
-      var databaseArgs = DatabaseArgs.builder()
-          .resourceGroupName(group.name())
-          .serverName(server.name())
-          .sku(SkuArgs.builder()
-              .name("GP_S_Gen5")
-              .tier("GeneralPurpose")
-              .family("Gen5")
-              .capacity(db.maxCapacity())
+      Output<String> databaseGroup = db.databaseId().applyValue(SqlDatabase::resourceGroup);
+      Output<String> serverName = db.databaseId().applyValue(SqlDatabase::serverName);
+      Output<String> databaseName = db.databaseId().applyValue(SqlDatabase::databaseName);
+      Output<String> serverHost = SqlFunctions.getServer(GetServerArgs.builder()
+              .resourceGroupName(databaseGroup)
+              .serverName(serverName)
               .build())
-          .minCapacity(db.minCapacity())
-          .autoPauseDelay(db.autoPauseDelay())
-          .collation(db.collation())
-          .requestedBackupStorageRedundancy("Local");
-      if (db.useFreeLimit())
-        databaseArgs.useFreeLimit(true).freeLimitExhaustionBehavior(FreeLimitExhaustionBehavior.AutoPause);
-      var database = new Database(name, databaseArgs.build(), child());
-      // The start and end address 0.0.0.0 allows connections from Azure services, like the function app
-      var allowAzure = new FirewallRule(name + "-azure", FirewallRuleArgs.builder()
-          .resourceGroupName(group.name())
-          .serverName(server.name())
-          .startIpAddress("0.0.0.0")
-          .endIpAddress("0.0.0.0")
-          .build(), child());
+          .applyValue(GetServerResult::fullyQualifiedDomainName);
+      // The server's rule letting through Azure services is the database's, while each application lets the machine
+      // deploying it through, which may be another one for each
       var allowDeployer = new FirewallRule(name + "-deployer", FirewallRuleArgs.builder()
-          .resourceGroupName(group.name())
-          .serverName(server.name())
+          .resourceGroupName(databaseGroup)
+          .serverName(serverName)
           .startIpAddress(deployerIp)
           .endIpAddress(deployerIp)
           .build(), child());
 
-      appEnvironment.put("DATABASE_HOST", server.fullyQualifiedDomainName());
-      appEnvironment.put("DATABASE_NAME", database.name());
-      if (db.schema() != null)
-        appEnvironment.put("DATABASE_SCHEMA", Output.of(db.schema()));
+      appEnvironment.put("DATABASE_HOST", serverHost);
+      appEnvironment.put("DATABASE_NAME", databaseName);
+      appEnvironment.put("DATABASE_SCHEMA", Output.of(db.schema()));
       appEnvironment.putAll(givenEnvironment);
 
       // The identity the migrate admin process logs in to the database as, and pulls the image from the registry as.
@@ -276,41 +241,42 @@ public class FunctionsApp extends ComponentResource {
           .resourceGroupName(group.name())
           .build(), child());
 
+      // The users are named after the application, as the database may be shared with other applications
       var provision = new Command(name + "-provision-database", CommandArgs.builder()
           .create(DATABASE_ACCESS_TOKEN + shell(List.of(javaExecutable(), "-cp", classPath(), ProvisionDatabase.class.getName())))
           .environment(environment(Map.of(
-              "DATABASE_HOST", server.fullyQualifiedDomainName(),
-              "DATABASE_NAME", database.name(),
-              "DATABASE_USER", Output.of(DATABASE_USER),
+              "DATABASE_HOST", serverHost,
+              "DATABASE_NAME", databaseName,
+              "DATABASE_USER", Output.of(name),
               "DATABASE_CLIENT_ID", identity.clientId(),
               "DATABASE_ROLE", Output.of(db.role()),
-              "DATABASE_MIGRATION_USER", Output.of(DATABASE_MIGRATION_USER),
+              "DATABASE_SCHEMA", Output.of(db.schema()),
+              "DATABASE_MIGRATION_USER", Output.of(name + "-migrate"),
               "DATABASE_MIGRATION_CLIENT_ID", migrateIdentity.clientId()
           )))
-          .build(), child(database, allowDeployer));
+          .build(), child(allowDeployer));
 
-      // The image is pushed to a registry of the application's own, which Azure Container Instances pulls it from. Its
-      // name is at most 50 letters and digits, including the 8 random characters added.
-      var registry = new Registry(name.replace("-", ""), RegistryArgs.builder()
-          .resourceGroupName(group.name())
-          .sku(com.pulumi.azurenative.containerregistry.inputs.SkuArgs.builder()
-              .name(com.pulumi.azurenative.containerregistry.enums.SkuName.Basic)
+      // The image is pushed to the registry, which Azure Container Instances pulls it from, in a repository named after
+      // the application, as the registry may be shared with other applications
+      Output<String> registryName = db.registryId().applyValue(ContainerRegistry::registryName);
+      Output<String> loginServer = ContainerregistryFunctions.getRegistry(GetRegistryArgs.builder()
+              .resourceGroupName(db.registryId().applyValue(ContainerRegistry::resourceGroup))
+              .registryName(registryName)
               .build())
-          .adminUserEnabled(false)
-          .build(), child());
+          .applyValue(GetRegistryResult::loginServer);
       var registryAccess = new RoleAssignment(name + "-registry", RoleAssignmentArgs.builder()
-          .scope(registry.id())
+          .scope(db.registryId())
           .roleDefinitionId(roleDefinition(ACR_PULL))
           .principalId(migrateIdentity.principalId())
           .principalType(PrincipalType.ServicePrincipal)
           .build(), child());
       // Tagged with the image id, so that a new image is pushed and migrated
-      Output<String> remoteImage = Output.format("%s/%s:%s", registry.loginServer(), name, image.id().replace("sha256:", ""));
+      Output<String> remoteImage = Output.format("%s/%s:%s", loginServer, name, image.id().replace("sha256:", ""));
       var push = new Command(name + "-push-image", CommandArgs.builder()
           .create(shell(List.of("az", "acr", "login", "--name", "$REGISTRY")) + " && "
               + shell(List.of("docker", "tag", image.id(), "$IMAGE")) + " && "
               + shell(List.of("docker", "push", "$IMAGE")))
-          .environment(environment(Map.of("REGISTRY", registry.name(), "IMAGE", remoteImage)))
+          .environment(environment(Map.of("REGISTRY", registryName, "IMAGE", remoteImage)))
           .build(), child());
 
       Map<String, Output<String>> migrateEnvironment = new LinkedHashMap<>(appEnvironment);
@@ -327,7 +293,7 @@ public class FunctionsApp extends ComponentResource {
               .type(ResourceIdentityType.UserAssigned)
               .userAssignedIdentities(List.of(id))
               .build()))
-          .imageRegistryCredentials(Output.tuple(registry.loginServer(), migrateIdentity.id()).applyValue(r ->
+          .imageRegistryCredentials(Output.tuple(loginServer, migrateIdentity.id()).applyValue(r ->
               List.of(ImageRegistryCredentialArgs.builder().server(r.t1).identity(r.t2).build())))
           .containers(Output.tuple(remoteImage, environment(migrateEnvironment)).applyValue(c -> List.of(
               ContainerArgs.builder()
@@ -343,7 +309,7 @@ public class FunctionsApp extends ComponentResource {
                   .build())))
           .build(), CustomResourceOptions.builder()
           .parent(this)
-          .dependsOn(provision, push, registryAccess, allowAzure)
+          .dependsOn(provision, push, registryAccess)
           .replaceOnChanges("*")
           .build());
       var migration = new Command(name + "-migrate", CommandArgs.builder()
@@ -351,10 +317,9 @@ public class FunctionsApp extends ComponentResource {
           .environment(environment(Map.of("RESOURCE_GROUP", group.name(), "CONTAINER_GROUP", migrateContainer.name())))
           .triggers(migrateContainer.id().applyValue(id -> List.<Object>of(id)))
           .build(), child(migrateContainer));
-      databaseServer = Optional.of(server.fullyQualifiedDomainName());
-      databaseName = Optional.of(database.name());
+      this.databaseServer = Optional.of(serverHost);
+      this.databaseName = Optional.of(databaseName);
       deployDependencies.add(migration);
-      deployDependencies.add(allowAzure);
     }
 
     // Function app

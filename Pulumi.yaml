@@ -36,11 +36,19 @@ config:
   databaseRole:
     type: string
     default: App
-    description: Role given access to the schema by the migrate admin process, and to the application's user
+    description: Role given access to the schema by the migrate admin process, and to the application's user. Not used by other applications sharing the database.
   databaseSchema:
     type: string
     default: ""
-    description: Schema holding the state machine's tables. Defaults to the application's default.
+    description: Schema holding the state machine's tables, required for an application with a database
+  databaseId:
+    type: string
+    default: ""
+    description: Resource id of the database of another stack, its output databaseId. Created by this stack by default.
+  containerRegistryId:
+    type: string
+    default: ""
+    description: Resource id of the container registry of another stack, its output containerRegistryId. Created by this stack by default.
   databaseCollation:
     type: string
     default: Norwegian_100_CS_AS_SC_UTF8
@@ -61,6 +69,10 @@ config:
     type: boolean
     default: false
     description: Whether to use the subscription's free Azure SQL Database offer
+  databaseMaxSize:
+    type: integer
+    default: 0
+    description: Maximum size of the database in GB, which its storage is billed by, or 0 for Azure's default, 32 GB
   instanceMemory:
     type: integer
     default: 512

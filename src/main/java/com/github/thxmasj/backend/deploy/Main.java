@@ -6,6 +6,7 @@ import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Environment.env
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Functions.functions;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Scale.scale;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
+import static com.github.thxmasj.backend.deploy.SqlDatabaseArgs.sqlDatabaseArgs;
 
 import com.pulumi.Config;
 import com.pulumi.Context;
@@ -47,15 +48,11 @@ public final class Main {
     args.environment(environment);
 
     if (config.getBoolean("database").orElse(true)) {
-      var database = database();
+      String schema = optional(config, "databaseSchema").orElseThrow(() ->
+          new IllegalArgumentException("databaseSchema is required for an application with a database"));
+      var database = database(schema, databaseId(ctx, config, name), registryId(ctx, config, name));
       config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(database::migrateArgs);
       config.get("databaseRole").ifPresent(database::role);
-      optional(config, "databaseSchema").ifPresent(database::schema);
-      config.get("databaseCollation").ifPresent(database::collation);
-      config.getDouble("databaseMinCapacity").ifPresent(database::minCapacity);
-      config.getInteger("databaseMaxCapacity").ifPresent(database::maxCapacity);
-      config.getInteger("databaseAutoPauseDelay").ifPresent(database::autoPauseDelay);
-      config.getBoolean("databaseUseFreeLimit").ifPresent(database::useFreeLimit);
       optional(config, "deployerIp").ifPresent(database::deployerIp);
       args.database(database);
     }
@@ -80,6 +77,35 @@ public final class Main {
     app.databaseName().ifPresent(database -> ctx.export("databaseName", database));
     ctx.export("keyVaultName", app.keyVaultName());
     ctx.export("keyVaultUri", app.keyVaultUri());
+  }
+
+  /// The database `databaseId` of another stack, or else one which this stack creates, in a server of its own, and
+  /// exports as `databaseId`
+  private static Output<String> databaseId(Context ctx, Config config, String name) {
+    Optional<String> existing = optional(config, "databaseId");
+    if (existing.isPresent())
+      return Output.of(existing.get());
+    var args = sqlDatabaseArgs();
+    config.get("databaseCollation").ifPresent(args::collation);
+    config.getDouble("databaseMinCapacity").ifPresent(args::minCapacity);
+    config.getInteger("databaseMaxCapacity").ifPresent(args::maxCapacity);
+    config.getInteger("databaseAutoPauseDelay").ifPresent(args::autoPauseDelay);
+    config.getBoolean("databaseUseFreeLimit").ifPresent(args::useFreeLimit);
+    config.getInteger("databaseMaxSize").ifPresent(args::maxSize);
+    Output<String> databaseId = new SqlDatabase(name + "-db", args.build(), ComponentResourceOptions.Empty).databaseId();
+    ctx.export("databaseId", databaseId);
+    return databaseId;
+  }
+
+  /// The container registry `containerRegistryId` of another stack, or else one which this stack creates and exports
+  /// as `containerRegistryId`
+  private static Output<String> registryId(Context ctx, Config config, String name) {
+    Optional<String> existing = optional(config, "containerRegistryId");
+    if (existing.isPresent())
+      return Output.of(existing.get());
+    Output<String> registryId = new ContainerRegistry(name + "-registry", ComponentResourceOptions.Empty).registryId();
+    ctx.export("containerRegistryId", registryId);
+    return registryId;
   }
 
   /// What the application gets from the Event Hubs namespace it has access to: the functions of its Kafka triggers,

@@ -8,14 +8,14 @@ import java.util.Objects;
 
 /// What to deploy, and how, in groups of settings. Build it with [#functionsAppArgs(String)], which has a default for
 /// every setting but the image: an application has no database unless one is given with
-/// [Builder#database(Database.Builder)]. The builders of the groups, [Environment#environment()],
-/// [Database#database()], [Scale#scale()], [Alerts#alerts()] and [Functions#functions()], have a default for every
-/// setting. The constructors of the records take every component, so they change when a setting is added, while the
+/// [Builder#database(Database.Builder)]. The builders of the groups, [Environment#environment()], [Scale#scale()],
+/// [Alerts#alerts()] and [Functions#functions()], have a default for every setting, and that of
+/// [Database#database(String, Output, Output)] for every setting but those it is given. The constructors of the records take every component, so they change when a setting is added, while the
 /// builders don't. The methods starting the builders are named after what they build, to be imported statically:
 ///
 /// ```java
 /// functionsAppArgs("hello-world-api")
-///     .database(database().minCapacity(1).autoPauseDelay(-1))
+///     .database(database("hello_world", sqlDatabase.databaseId(), registry.registryId()))
 ///     .alerts(alerts().emails(List.of("ops@example.com")))
 ///     .build();
 /// ```
@@ -25,7 +25,8 @@ import java.util.Objects;
 ///     `$PORT`, and, with a database, it reads its database configuration from `DATABASE_*` environment variables like
 ///     the apps do.
 /// @param environment the environment variables of the application
-/// @param database the database, and how it is provisioned, or `null` for an application without a database
+/// @param database the application's access to a database, and how it is provisioned, or `null` for an application
+///     without a database
 /// @param scale how the function app scales
 /// @param alerts the alerts on the events the application writes for monitoring
 /// @param functions the functions besides the one proxying HTTP requests to the application
@@ -80,9 +81,9 @@ public record FunctionsAppArgs(
       return environment(environment.build());
     }
 
-    /// See [FunctionsAppArgs#database()]. Default none: an application without a database has no database server,
-    /// database, managed identities for it, container registry or migrate admin process, and no `DATABASE_*`
-    /// environment variables.
+    /// See [FunctionsAppArgs#database()]. Default none: an application without a database has no access to a database,
+    /// no managed identity of the migrate admin process, no migrate admin process, and no `DATABASE_*` environment
+    /// variables.
     public Builder database(Database database) {
       this.database = Objects.requireNonNull(database, "database");
       return this;
@@ -209,67 +210,63 @@ public record FunctionsAppArgs(
 
   }
 
-  /// The serverless Azure SQL database, and how it is provisioned and migrated.
+  /// The application's access to a database, which may be shared with other applications, and how it is provisioned
+  /// and migrated. The database and the container registry are created by [SqlDatabase] and [ContainerRegistry], in the
+  /// same program or in another stack, and given by their resource ids. The application gets users, a role and a schema
+  /// of its own in the database, and a repository of its own in the registry.
   ///
+  /// @param schema schema holding the state machine's tables, set as `DATABASE_SCHEMA`, which no other application
+  ///     sharing the database uses. The deployment hands it to the migrate admin process if `dbo` owns it.
+  /// @param databaseId the resource id of the database, see [SqlDatabase#databaseId()]
+  /// @param registryId the resource id of the container registry which the image is pushed to for the migrate admin
+  ///     process, see [ContainerRegistry#registryId()]
   /// @param migrateArgs arguments to the image's entry point which run the migrate admin process
-  /// @param role role given access to the schema by the migrate admin process, and to the application's user
-  /// @param schema schema holding the state machine's tables, or `null` for the application's default
-  /// @param collation collation of the database
-  /// @param minCapacity minimum number of vCores of the serverless database while it is not paused
-  /// @param maxCapacity maximum number of vCores of the serverless database
-  /// @param autoPauseDelay minutes without connections before the database pauses, at least 15, or -1 to never pause
-  /// @param useFreeLimit whether to use the free Azure SQL Database offer, of which a subscription has one, pausing the
-  ///     database for the rest of the month when the free limit is used up
-  /// @param administrator the Microsoft Entra administrator of the database server, which must be the principal the
-  ///     Azure CLI and Pulumi are logged in as, as the deployment provisions the database with its access token, or
-  ///     `null` for [DatabaseAdministrator#azureCli()]
+  /// @param role role given access to the schema by the migrate admin process, and to the application's user, which no
+  ///     other application sharing the database uses
   /// @param deployerIp public IP address of the machine running the deployment, which is allowed through the database
   ///     firewall to provision the database, or `null` to look it up
   public record Database(
+      String schema,
+      Output<String> databaseId,
+      Output<String> registryId,
       List<String> migrateArgs,
       String role,
-      String schema,
-      String collation,
-      double minCapacity,
-      int maxCapacity,
-      int autoPauseDelay,
-      boolean useFreeLimit,
-      DatabaseAdministrator administrator,
       String deployerIp
   ) {
 
     public Database {
+      Objects.requireNonNull(schema, "schema");
+      if (schema.isBlank() || schema.equalsIgnoreCase("dbo"))
+        throw new IllegalArgumentException("The schema must be one of the application's own, not '" + schema + "'");
+      Objects.requireNonNull(databaseId, "databaseId");
+      Objects.requireNonNull(registryId, "registryId");
       migrateArgs = List.copyOf(migrateArgs);
       Objects.requireNonNull(role, "role");
-      Objects.requireNonNull(collation, "collation");
-      if (minCapacity <= 0)
-        throw new IllegalArgumentException("The minimum capacity must be positive, not " + minCapacity);
-      if (maxCapacity < 1 || maxCapacity < minCapacity)
-        throw new IllegalArgumentException("The maximum capacity must be at least 1 and the minimum capacity, not "
-            + maxCapacity);
-      if (autoPauseDelay != -1 && autoPauseDelay < 15)
-        throw new IllegalArgumentException("The auto-pause delay must be at least 15 minutes, or -1, not " + autoPauseDelay);
     }
 
-    /// A builder of the settings, with the defaults of every one
-    public static Builder database() {
-      return new Builder();
+    /// A builder of the settings, with the defaults of every one but those given here
+    ///
+    /// @param schema schema holding the state machine's tables, see [#schema()]
+    /// @param databaseId the resource id of the database, see [#databaseId()]
+    /// @param registryId the resource id of the container registry, see [#registryId()]
+    public static Builder database(String schema, Output<String> databaseId, Output<String> registryId) {
+      return new Builder(schema, databaseId, registryId);
     }
 
     public static final class Builder {
 
+      private final String schema;
+      private final Output<String> databaseId;
+      private final Output<String> registryId;
       private List<String> migrateArgs = List.of("migrate");
       private String role = "App";
-      private String schema;
-      private String collation = "Norwegian_100_CS_AS_SC_UTF8";
-      private double minCapacity = 0.5;
-      private int maxCapacity = 1;
-      private int autoPauseDelay = 60;
-      private boolean useFreeLimit;
-      private DatabaseAdministrator administrator;
       private String deployerIp;
 
-      private Builder() {}
+      private Builder(String schema, Output<String> databaseId, Output<String> registryId) {
+        this.schema = schema;
+        this.databaseId = databaseId;
+        this.registryId = registryId;
+      }
 
       /// Default `migrate`, as in the apps
       public Builder migrateArgs(List<String> migrateArgs) {
@@ -283,48 +280,6 @@ public record FunctionsAppArgs(
         return this;
       }
 
-      /// Default the application's own
-      public Builder schema(String schema) {
-        this.schema = schema;
-        return this;
-      }
-
-      /// Default `Norwegian_100_CS_AS_SC_UTF8`
-      public Builder collation(String collation) {
-        this.collation = collation;
-        return this;
-      }
-
-      /// Default 0.5
-      public Builder minCapacity(double minCapacity) {
-        this.minCapacity = minCapacity;
-        return this;
-      }
-
-      /// Default 1
-      public Builder maxCapacity(int maxCapacity) {
-        this.maxCapacity = maxCapacity;
-        return this;
-      }
-
-      /// Default 60
-      public Builder autoPauseDelay(int autoPauseDelay) {
-        this.autoPauseDelay = autoPauseDelay;
-        return this;
-      }
-
-      /// Default false
-      public Builder useFreeLimit(boolean useFreeLimit) {
-        this.useFreeLimit = useFreeLimit;
-        return this;
-      }
-
-      /// Default the principal the Azure CLI is logged in as
-      public Builder administrator(DatabaseAdministrator administrator) {
-        this.administrator = administrator;
-        return this;
-      }
-
       /// Default looked up
       public Builder deployerIp(String deployerIp) {
         this.deployerIp = deployerIp;
@@ -332,8 +287,7 @@ public record FunctionsAppArgs(
       }
 
       public Database build() {
-        return new Database(migrateArgs, role, schema, collation, minCapacity, maxCapacity, autoPauseDelay, useFreeLimit,
-            administrator, deployerIp);
+        return new Database(schema, databaseId, registryId, migrateArgs, role, deployerIp);
       }
 
     }
