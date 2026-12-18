@@ -4,7 +4,8 @@ deploy-azure is a [Pulumi](https://www.pulumi.com) program written in Java, whic
 [Azure Functions](https://learn.microsoft.com/azure/azure-functions/) on the Flex Consumption plan with a serverless
 Azure SQL database, or without a database. Both scale to zero: you pay for the function app only while it handles
 requests, and for the database's compute only while it has connections. Its component `FunctionsApp` is also a
-library, for a Pulumi program of your own (see [Using the component](#using-the-component)).
+library, for a Pulumi program of your own (see [Using the component](#using-the-component)), and the components draw a
+deployment diagram of what a stack creates (see [The deployment diagram](#the-deployment-diagram)).
 
 Any application can be deployed that does what is described in
 [What an application has to do](#what-an-application-has-to-do): a container image serving HTTP, the environment
@@ -597,6 +598,60 @@ var args = functionsAppArgs("ncpeh-portal")
 `ProvisionDatabase` runs on the deploying machine in a JVM of its own, with the class path of the program, so the
 program must run from a class path, as Pulumi's Java runtime does.
 
+## The deployment diagram
+
+`DeploymentDiagram` draws a UML deployment diagram of what a stack's components create, from the program itself, so
+that it can't drift from what is deployed. It runs the program with the configuration of the stack under Pulumi's mocks,
+which create nothing: drawing needs neither Azure nor Docker, and `FunctionsApp` neither inspects nor exports its image
+then. It shows:
+
+- a box for each resource group, with what the component creates in it: a function app and its Key Vault, the SQL
+  server with its database, the container registry, or the Event Hubs namespace with its event hubs. A database or
+  namespace of another stack, given by its resource id, is shown too.
+- on each function app, its deployment package, named after the image it is built from.
+- the communication paths: HTTPS from an application to each one whose URL is in its environment (`outputs` or
+  `variables`, not `secrets`), TDS from each application with a database to the SQL server, and Kafka to the namespace
+  from each application with an `EventHubsAccess` of its name.
+- a note on the SQL server with its firewall rules and authentication, and a legend saying that the paths reach public
+  endpoints, as there is no virtual network.
+
+The icons are Microsoft's [Azure architecture icons](https://learn.microsoft.com/azure/architecture/icons/), V25, which
+their terms allow in architecture diagrams and documentation, unchanged. The SVG embeds them, and its lines and text
+follow the colour scheme of the page, light or dark, as the diagrams of the backend project's `diagram` library do.
+
+The program of this repository draws its stack's diagram in a mode of its own, in the directory of `Pulumi.yaml`. It
+reads the stack configuration with `pulumi config --show-secrets`, of the stack selected unless one is given, so it
+needs the stack's secrets provider, such as `PULUMI_CONFIG_PASSPHRASE`:
+
+```sh
+mvn package -DskipTests
+java -jar target/deploy-azure.jar diagram docs/deployment.svg [<stack>]
+```
+
+A program of your own draws its diagram the same way, from a mode of its own beside the one Pulumi runs. Nodes that
+aren't resources of the program, such as the callers from outside Azure and the deploying machine, are the
+application's to add, in PlantUML given to `outside`. Their paths reach the nodes of the diagram by their aliases: a
+function app's is its name with `_` for `-`, as in `identity_provider`, its Key Vault's that with `_vault` added, and an
+SQL server's, a registry's or a namespace's the name of its component the same way, such as `hello_world_db`. The
+diagram is drawn from the top down, so a node with a path into Azure comes above it.
+
+```java
+public static void main(String[] args) {
+  if (args.length == 2 && args[0].equals("diagram"))
+    DeploymentDiagram.of(Deploy::stack)
+        .outside("""
+            node "Browser" <<device>> as browser
+            browser --> portal
+            """)
+        .draw(Path.of(args[1]));
+  else
+    Pulumi.run(Deploy::stack);
+}
+```
+
+`plantUml()` gives the PlantUML instead of the SVG, which expects the icons in `azure/` beside it, and
+`configuration(project, stack, settings)` runs the program with settings of its own rather than a stack's, as in a test.
+
 ## Microsoft Entra authentication
 
 Nothing logs in to the database with a password. The server allows Microsoft Entra authentication only, and every
@@ -823,6 +878,8 @@ builds the program and runs the tests. They check the deployment against
 - `EventAlertLinesTest` checks that the query of the alerts selects and reads the example lines in
   [`event-lines.jsonl`](src/test/resources/event-lines.jsonl), which are written to the format of
   [The lines for monitoring](#the-lines-for-monitoring).
+- `DeploymentDiagramTest` draws the deployment diagram of a program with several applications, and of the program of
+  this repository, under Pulumi's mocks, and checks its nodes and paths.
 - `TestApplicationTest` deploys the test application in [`src/test/app`](src/test/app) locally, the way the deployment
   to Azure does: it builds the function package from the image and runs it with its launcher on the port the Functions
   host would give it. It checks that the application answers, and writes a line for monitoring. The test application is

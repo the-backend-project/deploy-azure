@@ -32,6 +32,7 @@ public final class EventHubsAccess extends ComponentResource {
 
   private final Output<String> bootstrapServers;
   private final Output<String> connectionString;
+  private final Output<DiagramModel.EventHubsAccess> diagram;
 
   /// @param name the name of the authorization rule, the application's name
   /// @param namespaceId the resource id of the namespace
@@ -53,6 +54,7 @@ public final class EventHubsAccess extends ComponentResource {
             .build())
         .applyValue(ListNamespaceKeysResult::primaryConnectionString)
         .asSecret();
+    this.diagram = namespaceId.applyValue(id -> new DiagramModel.EventHubsAccess(name, id));
     registerOutputs(Map.of("bootstrapServers", bootstrapServers));
   }
 
@@ -77,6 +79,11 @@ public final class EventHubsAccess extends ComponentResource {
         KafkaTrigger.BROKERS_SETTING, t.t1,
         KafkaTrigger.CONNECTION_STRING_SETTING, t.t2
     ));
+  }
+
+  /// What [DeploymentDiagram] draws of it
+  Output<DiagramModel.EventHubsAccess> diagram() {
+    return diagram;
   }
 
   static String resourceGroup(String namespaceId) {

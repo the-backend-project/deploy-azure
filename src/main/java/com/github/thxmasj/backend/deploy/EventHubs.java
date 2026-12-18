@@ -26,6 +26,7 @@ import java.util.Map;
 public final class EventHubs extends ComponentResource {
 
   private final Output<String> namespaceId;
+  private final Output<DiagramModel.EventHubs> diagram;
 
   /// @param name the name the resources are named after: lower case letters, digits and hyphens
   /// @param eventHubs the names of the event hubs, the topics to Kafka
@@ -57,12 +58,19 @@ public final class EventHubs extends ComponentResource {
           .build(), child);
 
     this.namespaceId = namespace.id();
+    this.diagram = Output.tuple(group.name(), namespace.name(), namespaceId).applyValue(t ->
+        new DiagramModel.EventHubs(name, t.t1, t.t2, List.copyOf(eventHubs), t.t3));
     registerOutputs(Map.of("namespaceId", namespaceId));
   }
 
   /// The resource id of the namespace, which [EventHubsAccess] takes, also in a stack of its own
   public Output<String> namespaceId() {
     return namespaceId;
+  }
+
+  /// What [DeploymentDiagram] draws of it
+  Output<DiagramModel.EventHubs> diagram() {
+    return diagram;
   }
 
 }

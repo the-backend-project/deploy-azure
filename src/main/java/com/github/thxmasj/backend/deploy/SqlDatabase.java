@@ -12,6 +12,7 @@ import com.pulumi.azurenative.sql.ServerArgs;
 import com.pulumi.azurenative.sql.enums.AdministratorType;
 import com.pulumi.azurenative.sql.enums.FreeLimitExhaustionBehavior;
 import com.pulumi.azurenative.sql.enums.MinimalTlsVersion;
+import com.pulumi.azurenative.sql.enums.PrincipalType;
 import com.pulumi.azurenative.sql.inputs.ServerExternalAdministratorArgs;
 import com.pulumi.azurenative.sql.inputs.SkuArgs;
 import com.pulumi.core.Output;
@@ -37,6 +38,7 @@ public final class SqlDatabase extends ComponentResource {
   private static final double GB = 1024.0 * 1024 * 1024;
 
   private final Output<String> databaseId;
+  private final Output<DiagramModel.Database> diagram;
 
   /// @param name the name the resources are named after: lower case letters, digits and hyphens, starting with a
   ///     letter, at most 40
@@ -44,8 +46,9 @@ public final class SqlDatabase extends ComponentResource {
     super("tits:azure:SqlDatabase", name, options);
     if (!name.matches("[a-z][a-z0-9-]{0,39}"))
       throw new IllegalArgumentException("Name must be lower case letters, digits and hyphens, but is " + name);
-    DatabaseAdministrator administrator = args.administrator() != null
-        ? args.administrator()
+    // The diagram shows nothing of the administrator, and doesn't need the Azure CLI
+    DatabaseAdministrator administrator = args.administrator() != null ? args.administrator()
+        : DiagramModel.drawing ? new DatabaseAdministrator("administrator", PrincipalType.User)
         : DatabaseAdministrator.azureCli();
 
     var child = CustomResourceOptions.builder().parent(this).build();
@@ -98,12 +101,19 @@ public final class SqlDatabase extends ComponentResource {
 
     // Known once Azure services are let through, so that the applications given it can reach the database
     this.databaseId = Output.tuple(database.id(), allowAzure.id()).applyValue(t -> t.t1);
+    this.diagram = Output.tuple(group.name(), server.name(), database.name(), databaseId).applyValue(t ->
+        new DiagramModel.Database(name, t.t1, t.t2, t.t3, t.t4));
     registerOutputs(Map.of("databaseId", databaseId));
   }
 
   /// The resource id of the database, which [FunctionsAppArgs.Database] takes, also in a stack of its own
   public Output<String> databaseId() {
     return databaseId;
+  }
+
+  /// What [DeploymentDiagram] draws of it
+  Output<DiagramModel.Database> diagram() {
+    return diagram;
   }
 
   static String resourceGroup(String databaseId) {
