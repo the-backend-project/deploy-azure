@@ -8,9 +8,12 @@ import java.util.Objects;
 /// @param collation collation of the database
 /// @param minCapacity minimum number of vCores of the serverless database while it is not paused
 /// @param maxCapacity maximum number of vCores of the serverless database
-/// @param autoPauseDelay minutes without connections before the database pauses, at least 15, or -1 to never pause
-/// @param useFreeLimit whether to use the free Azure SQL Database offer, of which a subscription has one, pausing the
-///     database for the rest of the month when the free limit is used up
+/// @param autoPauseDelay minutes without connections before the database pauses, at least 15, -1 to never pause, or 0
+///     for Azure's default, 60 minutes. A free database takes Azure's default only, so it must be 0 with `useFreeLimit`.
+/// @param useFreeLimit whether to use the free Azure SQL Database offer, of which a subscription has up to ten
+///     databases. Only a new database can be made free, see the README.
+/// @param freeLimitExhaustionBehavior what happens when the free database has used up its monthly allowance, which
+///     must be [FreeLimitExhaustionBehavior#AUTO_PAUSE] without `useFreeLimit`
 /// @param maxSize maximum size of the database in GB, which its storage is billed by, or 0 for Azure's default, 32 GB
 /// @param administrator the Microsoft Entra administrator of the database server, which must be the principal the
 ///     Azure CLI and Pulumi are logged in as when deploying the applications, as they provision the database with its
@@ -21,6 +24,7 @@ public record SqlDatabaseArgs(
     int maxCapacity,
     int autoPauseDelay,
     boolean useFreeLimit,
+    FreeLimitExhaustionBehavior freeLimitExhaustionBehavior,
     int maxSize,
     DatabaseAdministrator administrator
 ) {
@@ -32,10 +36,30 @@ public record SqlDatabaseArgs(
     if (maxCapacity < 1 || maxCapacity < minCapacity)
       throw new IllegalArgumentException("The maximum capacity must be at least 1 and the minimum capacity, not "
           + maxCapacity);
-    if (autoPauseDelay != -1 && autoPauseDelay < 15)
-      throw new IllegalArgumentException("The auto-pause delay must be at least 15 minutes, or -1, not " + autoPauseDelay);
+    Objects.requireNonNull(freeLimitExhaustionBehavior, "freeLimitExhaustionBehavior");
+    if (autoPauseDelay != -1 && autoPauseDelay != 0 && autoPauseDelay < 15)
+      throw new IllegalArgumentException("The auto-pause delay must be at least 15 minutes, -1 or 0, not "
+          + autoPauseDelay);
+    if (useFreeLimit && autoPauseDelay != 0)
+      throw new IllegalArgumentException("The auto-pause delay of a free database is Azure's, so it can't be set, but is "
+          + autoPauseDelay);
+    if (!useFreeLimit && freeLimitExhaustionBehavior != FreeLimitExhaustionBehavior.AUTO_PAUSE)
+      throw new IllegalArgumentException("The free limit exhaustion behavior applies to a free database only, but is "
+          + freeLimitExhaustionBehavior);
     if (maxSize < 0)
       throw new IllegalArgumentException("The maximum size must be 0 or more GB, not " + maxSize);
+  }
+
+  /// What happens when a free database has used up its monthly allowance
+  public enum FreeLimitExhaustionBehavior {
+
+    /// The database pauses, and can't be used, until the allowance is renewed at the start of the next month
+    AUTO_PAUSE,
+
+    /// The database keeps running, and what it uses beyond the allowance is billed. Azure can't switch the database
+    /// back to [#AUTO_PAUSE].
+    BILL_OVER_USAGE
+
   }
 
   /// A builder of the settings, with the defaults of every one
@@ -48,8 +72,9 @@ public record SqlDatabaseArgs(
     private String collation = "Norwegian_100_CS_AS_SC_UTF8";
     private double minCapacity = 0.5;
     private int maxCapacity = 1;
-    private int autoPauseDelay = 60;
+    private int autoPauseDelay;
     private boolean useFreeLimit;
+    private FreeLimitExhaustionBehavior freeLimitExhaustionBehavior = FreeLimitExhaustionBehavior.AUTO_PAUSE;
     private int maxSize;
     private DatabaseAdministrator administrator;
 
@@ -73,7 +98,7 @@ public record SqlDatabaseArgs(
       return this;
     }
 
-    /// Default 60
+    /// Default 0, Azure's default of 60 minutes
     public Builder autoPauseDelay(int autoPauseDelay) {
       this.autoPauseDelay = autoPauseDelay;
       return this;
@@ -82,6 +107,12 @@ public record SqlDatabaseArgs(
     /// Default false
     public Builder useFreeLimit(boolean useFreeLimit) {
       this.useFreeLimit = useFreeLimit;
+      return this;
+    }
+
+    /// Default [FreeLimitExhaustionBehavior#AUTO_PAUSE]
+    public Builder freeLimitExhaustionBehavior(FreeLimitExhaustionBehavior freeLimitExhaustionBehavior) {
+      this.freeLimitExhaustionBehavior = freeLimitExhaustionBehavior;
       return this;
     }
 
@@ -98,8 +129,8 @@ public record SqlDatabaseArgs(
     }
 
     public SqlDatabaseArgs build() {
-      return new SqlDatabaseArgs(collation, minCapacity, maxCapacity, autoPauseDelay, useFreeLimit, maxSize,
-          administrator);
+      return new SqlDatabaseArgs(collation, minCapacity, maxCapacity, autoPauseDelay, useFreeLimit,
+          freeLimitExhaustionBehavior, maxSize, administrator);
     }
 
   }

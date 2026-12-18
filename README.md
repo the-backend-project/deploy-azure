@@ -329,8 +329,8 @@ them, and with them the data of every application.
 
 Sharing saves the fixed price of a registry for every application but one, and the storage of a database, which is
 billed by its maximum size, 32 GB unless `databaseMaxSize` says otherwise. A request which goes through several
-applications wakes one database instead of one for each, and a subscription's one free database
-(`databaseUseFreeLimit`) can then serve all of them. What it costs is in [Limitations](#limitations).
+applications wakes one database instead of one for each, and one free database (`databaseUseFreeLimit`), whose
+monthly allowance is spent by every application using it, can then serve all of them. What it costs is in [Limitations](#limitations).
 
 ### An application without a database
 
@@ -525,7 +525,8 @@ creates no database or registry of its own either: the program creates them with
 `ContainerRegistry`, or takes those of another stack, and gives the application their resource ids, `databaseId()` and
 `registryId()`, along with its schema and role. Several applications given the same ids share them (see
 [Sharing a database and a registry](#sharing-a-database-and-a-registry)). The settings of the database, `collation`,
-`minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `maxSize` and `administrator`, are in
+`minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `freeLimitExhaustionBehavior`, `maxSize` and
+`administrator`, are in
 `SqlDatabaseArgs`, built with `SqlDatabaseArgs.sqlDatabaseArgs()`. The component's `databaseServer()` and
 `databaseName()` are empty without a database. `keyVaultName()` and `keyVaultUri()` are the vault of the secrets, see
 [Secrets](#secrets).
@@ -701,8 +702,9 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 | `databaseCollation` | `Norwegian_100_CS_AS_SC_UTF8` | Collation of the database. This and the settings of the database below, to `databaseMaxSize`, apply when the stack creates the database. |
 | `databaseMinCapacity` | `0.5` | Minimum number of vCores of the database while it is not paused |
 | `databaseMaxCapacity` | `1` | Maximum number of vCores of the database |
-| `databaseAutoPauseDelay` | `60` | Minutes without connections before the database pauses, at least 15, or `-1` to never pause |
-| `databaseUseFreeLimit` | `false` | Whether to use the [free Azure SQL Database offer](https://learn.microsoft.com/azure/azure-sql/database/free-offer), of which a subscription has one. The database pauses for the rest of the month when the free limit is used up. |
+| `databaseAutoPauseDelay` | `0` | Minutes without connections before the database pauses, at least 15, `-1` to never pause, or `0` for Azure's default, 60 minutes. A free database takes Azure's delay only, so it can't be set with `databaseUseFreeLimit`. |
+| `databaseUseFreeLimit` | `false` | Whether to use the [free Azure SQL Database offer](https://learn.microsoft.com/azure/azure-sql/database/free-offer), of which a subscription has up to ten databases. Only a new database can be made free. See [Limitations](#limitations) for what a free database can't do. |
+| `databaseFreeLimitExhaustionBehavior` | `AutoPause` | What happens when a free database has used up its monthly allowance: `AutoPause`, which pauses it until the allowance is renewed at the start of the next month, or `BillOverUsage`, which keeps it running and bills what it uses beyond the allowance at the serverless price. A database switched to `BillOverUsage` can't be switched back. Only with `databaseUseFreeLimit`. |
 | `databaseMaxSize` | `0` | Maximum size of the database in GB, which its storage is billed by, or `0` for Azure's default, 32 GB |
 | `databaseId` | Created | Resource id of the database of another stack, its output `databaseId`, which the application shares. See [Sharing a database and a registry](#sharing-a-database-and-a-registry). |
 | `containerRegistryId` | Created | Resource id of the container registry of another stack, its output `containerRegistryId`, which the application shares |
@@ -755,7 +757,17 @@ az monitor app-insights query \
   if this matters.
 - **Resuming a paused database is slow.** The first connection to a paused database waits until it has resumed, which
   can take a minute, while the Functions host expects the application to start within 30 to 60 seconds. The first
-  requests after a pause may therefore fail. Set `databaseAutoPauseDelay` to `-1` to keep the database running.
+  requests after a pause may therefore fail. Set `databaseAutoPauseDelay` to `-1` to keep the database running, which
+  a free database can't.
+- **A free database has limits of its own.** The
+  [free offer](https://learn.microsoft.com/azure/azure-sql/database/free-offer) gives each month 100,000 vCore seconds,
+  32 GB of data and 32 GB of backups, so `databaseMaxSize` should be at most 32, and with `AutoPause` the database has
+  at most 4 vCores. Azure fixes its auto-pause delay. It has no SLA, seven days of point-in-time restore and locally
+  redundant backups. All the free databases of a subscription, up to ten, are in the region of the first one. With
+  `AutoPause` the database can't be used for the rest of the month once the allowance is used up; with
+  `BillOverUsage` it is billed instead, and can't go back to `AutoPause`. Only a new database can be made free: Azure
+  doesn't convert an existing database, so changing `databaseUseFreeLimit` of a deployed database is expected to fail
+  rather than replace it, and destroying and recreating the database loses its data.
 - **The database administrator is a single principal.** The server's Entra administrator is whoever deploys the stack
   creating it. To let others administer the database, a group would be the administrator instead, but that is not
   configurable. The stacks sharing a database provision it as the administrator, so they must be deployed with the
