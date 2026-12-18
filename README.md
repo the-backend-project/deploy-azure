@@ -768,4 +768,4 @@ LC_ALL=C sort -o .mvn/checksums/checksums.sha256 .mvn/checksums/checksums.sha256
 
 A release is a tag, such as `0.1.0`, with a GitHub release of it. The workflow
 [Publish package to GitHub Packages](.github/workflows/maven-deploy.yml) then sets the version of the pom to the tag
-and publishes the library. The pom on `main` keeps the version `main-SNAPSHOT`, which a release doesn't change.
+and publishes the library. The pom on `main` keeps the version `0-SNAPSHOT`, which a release doesn't change.
