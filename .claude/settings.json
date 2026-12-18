@@ -22,6 +22,7 @@
       "Bash(gh pr checks *)",
       "Bash(gh run view *)",
       "Bash(gh run list *)",
+      "Bash(gh workflow view *)",
       "Bash(gh repo view *)",
       "Bash(gh project view *)",
       "Bash(gh project field-list *)",
@@ -35,7 +36,8 @@
       "Bash(gh issue edit *)",
       "Bash(gh project item-add *)",
       "Bash(gh project item-edit *)",
-      "Bash(gh pr create *)"
+      "Bash(gh pr create *)",
+      "Bash(gh pr edit *)"
     ],
     "deny": [
       "Bash(git push *--force*)",
