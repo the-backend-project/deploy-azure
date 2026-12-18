@@ -200,6 +200,12 @@
         <version>13.6.3.jre11</version>
       </dependency>
       <dependency>
+        <!-- The version the backend project's diagram library brings -->
+        <groupId>net.sourceforge.plantuml</groupId>
+        <artifactId>plantuml-mit</artifactId>
+        <version>1.2026.10</version>
+      </dependency>
+      <dependency>
         <!-- Pulumi's reflections asks for 1.7. Kept at 2.0, which the backend libraries asked for when the tests used
              them. -->
         <groupId>org.slf4j</groupId>
@@ -246,10 +252,14 @@
       <artifactId>mssql-jdbc</artifactId>
     </dependency>
     <dependency>
-      <!-- Reads the lines for monitoring in the tests -->
+      <!-- Draws the deployment diagram, see DeploymentDiagram -->
+      <groupId>net.sourceforge.plantuml</groupId>
+      <artifactId>plantuml-mit</artifactId>
+    </dependency>
+    <dependency>
+      <!-- Reads the stack configuration for DeploymentDiagram, and the lines for monitoring in the tests -->
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
-      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

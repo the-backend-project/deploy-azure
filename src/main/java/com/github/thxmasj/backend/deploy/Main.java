@@ -23,15 +23,31 @@ import java.util.Optional;
 
 /// The Pulumi program deploying an application to Azure Functions, configured by the stack configuration described
 /// in `Pulumi.yaml`.
+///
+/// Usage:
+///
+/// - Run by Pulumi, with no arguments.
+/// - `java -jar target/deploy-azure.jar diagram <file> [<stack>]` draws the deployment diagram of the stack selected,
+///   or of the one given, as SVG into the file, see [DeploymentDiagram]. Run it in the directory of `Pulumi.yaml`.
 public final class Main {
 
   private Main() {}
 
   public static void main(String[] args) {
-    Pulumi.run(Main::stack);
+    if (args.length == 0) {
+      Pulumi.run(Main::stack);
+    } else if (args[0].equals("diagram") && (args.length == 2 || args.length == 3)) {
+      var diagram = DeploymentDiagram.of(Main::stack);
+      if (args.length == 3)
+        diagram.stack(args[2]);
+      diagram.draw(Path.of(args[1]));
+    } else {
+      System.err.println("Usage: deploy-azure [diagram <file> [<stack>]]");
+      System.exit(2);
+    }
   }
 
-  private static void stack(Context ctx) {
+  static void stack(Context ctx) {
     Config config = ctx.config();
     String name = optional(config, "name").orElse(ctx.stackName());
     Kafka kafka = kafka(ctx, config, name);

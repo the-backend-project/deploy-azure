@@ -260,6 +260,7 @@
 7a2ac73c90dd104b5a07e6e2cd03e95ec28d29f3b8304f3dd7fffcecb049712e  org/apache/velocity/velocity-master/4/velocity-master-4.pom
 7adb0e46b5fff4fc03aab4baafbdee0b29e444cffe4478858c63082d497220bf  org/apache/maven/shared/maven-filtering/3.5.0/maven-filtering-3.5.0.jar
 7b4a569c92f60c859ae69594f8935d11bcbb940d86c518742c30f0925a48ba9f  org/codehaus/plexus/plexus-archiver/4.9.2/plexus-archiver-4.9.2.pom
+7b526ef0455fb7f1ace946cd97747fc687e90adbcc4c4279dfd3105d5a502dc0  net/sourceforge/plantuml/plantuml-mit/1.2026.10/plantuml-mit-1.2026.10.pom
 7b7a2db3f747074b5867f553d5efc8072be26ede32879d052c347e7c81117f06  org/apache/commons/commons-parent/50/commons-parent-50.pom
 7bd2fe2f145c8479824757ab76130c0815a7b55850714ef0c28b39bd5d692ca4  org/tukaani/xz/1.11/xz-1.11.pom
 7c737040a9419522e7c50cc027416a70fe7c7629e52b219935ade6b4119c7d38  com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.pom
@@ -398,6 +399,7 @@ aeb3b70a24c103ed0c54541f35f5c511d27ce60cae376a596d7d653697f8cc95  com/squareup/o
 af10c108da014f17cafac7b52b2b4b5a3a1c18265fa2af97a325d9143537b380  org/apache/apache/21/apache-21.pom
 afaf8e74019b230d3f56fdd7c93fb1070c0dca34f3d2d5ab5dea9fc616bd5ca4  org/slf4j/slf4j-api/1.7.5/slf4j-api-1.7.5.pom
 afded6e6a690fbf3ad4ae65ada397f0a90a5f630b303d1b741b9c97926fdd4de  com/google/code/gson/gson/2.8.9/gson-2.8.9.pom
+b0387a5d8edf062a288017fa1b52aa1774ae6f7e90705194eaecff5ab8b80662  net/sourceforge/plantuml/plantuml-mit/1.2026.10/plantuml-mit-1.2026.10.jar
 b0dacb1479cd4dbe0810d1aa335bf0fb9bc3c4ff55369c87597ba68f5879fe4f  com/github/cliftonlabs/json-simple/3.0.2/json-simple-3.0.2.pom
 b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0  com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar
 b16e026e63427c1972ad0fc68703ec379b1576e411ba49c32fa9a31ab0bbcffb  com/google/code/gson/gson-parent/2.8.9/gson-parent-2.8.9.pom

@@ -150,6 +150,7 @@ public class FunctionsApp extends ComponentResource {
   private final Optional<Output<String>> databaseName;
   private final Output<String> keyVaultName;
   private final Output<String> keyVaultUri;
+  private final Output<DiagramModel.App> diagram;
 
   /// An application whose function app is named here, see [FunctionsAppName]
   ///
@@ -171,16 +172,24 @@ public class FunctionsApp extends ComponentResource {
     FunctionsAppArgs.Environment environmentArgs = args.environment();
     Path workDirectory = args.workDirectory() != null ? args.workDirectory() : Path.of("target", "azure", name);
 
-    ContainerImage image = ContainerImage.inspect(args.image());
-    Path imageDirectory = workDirectory.resolve(image.id().replace("sha256:", "").substring(0, 12));
-    image.export(imageDirectory.resolve("rootfs"));
-    FunctionPackage functionPackage = FunctionPackage.build(
-        imageDirectory.resolve("rootfs"),
-        image.command(),
-        args.functions().definitions(),
-        args.functions().hostExtensions(),
-        imageDirectory.resolve("package.zip")
-    );
+    ContainerImage image;
+    FunctionPackage functionPackage;
+    if (DiagramModel.drawing) {
+      // The diagram shows the image by its name only, and doesn't need Docker or the image
+      image = new ContainerImage("sha256:" + "0".repeat(64), ContainerImage.PLATFORM, List.of(), List.of());
+      functionPackage = new FunctionPackage(workDirectory.resolve("package.zip"), "0".repeat(64));
+    } else {
+      image = ContainerImage.inspect(args.image());
+      Path imageDirectory = workDirectory.resolve(image.id().replace("sha256:", "").substring(0, 12));
+      image.export(imageDirectory.resolve("rootfs"));
+      functionPackage = FunctionPackage.build(
+          imageDirectory.resolve("rootfs"),
+          image.command(),
+          args.functions().definitions(),
+          args.functions().hostExtensions(),
+          imageDirectory.resolve("package.zip")
+      );
+    }
 
     var group = new ResourceGroup(name, ResourceGroupArgs.Empty, child());
 
@@ -212,7 +221,8 @@ public class FunctionsApp extends ComponentResource {
       this.databaseServer = Optional.empty();
       this.databaseName = Optional.empty();
     } else {
-      String deployerIp = db.deployerIp() != null ? db.deployerIp() : publicIp();
+      // The diagram shows the rule, but not its address
+      String deployerIp = db.deployerIp() != null ? db.deployerIp() : DiagramModel.drawing ? "0.0.0.0" : publicIp();
       Output<String> databaseGroup = db.databaseId().applyValue(SqlDatabase::resourceGroup);
       Output<String> serverName = db.databaseId().applyValue(SqlDatabase::serverName);
       Output<String> databaseName = db.databaseId().applyValue(SqlDatabase::databaseName);
@@ -433,6 +443,11 @@ public class FunctionsApp extends ComponentResource {
     this.functionAppName = app.name();
     this.keyVaultName = vault.name();
     this.keyVaultUri = vault.uri();
+    Output<Optional<String>> databaseId = db == null
+        ? Output.of(Optional.empty())
+        : db.databaseId().applyValue(Optional::of);
+    this.diagram = Output.tuple(group.name(), appHostName, environment(appEnvironment), databaseId).applyValue(t ->
+        new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4));
     Map<String, Output<?>> outputs = new LinkedHashMap<>();
     outputs.put("url", url);
     outputs.put("resourceGroupName", resourceGroupName);
@@ -474,6 +489,11 @@ public class FunctionsApp extends ComponentResource {
   /// The name of the database, or empty for an application without a database
   public Optional<Output<String>> databaseName() {
     return databaseName;
+  }
+
+  /// What [DeploymentDiagram] draws of it
+  Output<DiagramModel.App> diagram() {
+    return diagram;
   }
 
   private CustomResourceOptions child(Resource... dependencies) {

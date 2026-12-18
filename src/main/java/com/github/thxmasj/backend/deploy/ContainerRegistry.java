@@ -25,6 +25,7 @@ public final class ContainerRegistry extends ComponentResource {
       Pattern.CASE_INSENSITIVE);
 
   private final Output<String> registryId;
+  private final Output<DiagramModel.Registry> diagram;
 
   /// @param name the name the resources are named after: lower case letters, digits and hyphens, starting with a
   ///     letter, at most 40
@@ -44,12 +45,19 @@ public final class ContainerRegistry extends ComponentResource {
         .build(), child);
 
     this.registryId = registry.id();
+    this.diagram = Output.tuple(group.name(), registry.name()).applyValue(t ->
+        new DiagramModel.Registry(name, t.t1, t.t2));
     registerOutputs(Map.of("registryId", registryId));
   }
 
   /// The resource id of the registry, which [FunctionsAppArgs.Database] takes, also in a stack of its own
   public Output<String> registryId() {
     return registryId;
+  }
+
+  /// What [DeploymentDiagram] draws of it
+  Output<DiagramModel.Registry> diagram() {
+    return diagram;
   }
 
   static String resourceGroup(String registryId) {
