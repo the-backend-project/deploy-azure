@@ -17,11 +17,11 @@ import java.util.Map;
 /// var idpName = new FunctionsAppName("identity-provider", ComponentResourceOptions.Empty);
 /// var treatmentName = new FunctionsAppName("treatment", ComponentResourceOptions.Empty);
 /// var idp = new FunctionsApp(idpName, functionsAppArgs("identity-provider-api")
-///     .database(database("identity_provider", db.databaseId(), registry.registryId()).role("IdentityProvider"))
+///     .database(database("identity_provider", "IdentityProvider", db.databaseId(), registry.registryId()))
 ///     .environment(environment().outputs(Map.of("CLIENTS", clients(treatmentName.url()))))
 ///     .build(), ComponentResourceOptions.Empty);
 /// var treatment = new FunctionsApp(treatmentName, functionsAppArgs("treatment-api")
-///     .database(database("treatment", db.databaseId(), registry.registryId()).role("Treatment"))
+///     .database(database("treatment", "Treatment", db.databaseId(), registry.registryId()))
 ///     .environment(environment().outputs(Map.of("ISSUER", idpName.url())))
 ///     .build(), ComponentResourceOptions.Empty);
 /// ```

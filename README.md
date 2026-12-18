@@ -16,8 +16,7 @@ does that for an application without a database, and no more (see [Building and 
 ## What is deployed
 
 The application's resources are created in a resource group of their own. Those marked † are created only for an
-application with a database, which is the default (see [An application without a database](#an-application-without-a-database)).
-Those marked ‡ may be shared by several applications, each deployed by a stack of its own, and are created by the stack
+application with a database, which is configured with `database` (see [The database](#the-database)). Those marked ‡ may be shared by several applications, each deployed by a stack of its own, and are created by the stack
 unless it is given those of another stack (see [Sharing a database and a registry](#sharing-a-database-and-a-registry)):
 
 - ‡ An Azure SQL server with a serverless database, in a resource group of their own, and a firewall rule letting
@@ -207,7 +206,9 @@ Then, in the same directory, create a stack, configure it, and deploy:
 pulumi stack init hello-world
 pulumi config set azure-native:location swedencentral
 pulumi config set image ghcr.io/the-backend-project/hello-world-api@sha256:<digest>
+pulumi config set database true
 pulumi config set databaseSchema hello_world
+pulumi config set databaseRole HelloWorld
 pulumi up
 ```
 
@@ -244,7 +245,9 @@ image=ghcr.io/the-backend-project/identity-provider-api@sha256:<digest>
 pulumi stack init identity-provider
 pulumi config set azure-native:location swedencentral
 pulumi config set image "$image"
+pulumi config set database true
 pulumi config set databaseSchema identity_provider
+pulumi config set databaseRole IdentityProvider
 pulumi config set --path 'urlEnvironment[0]' ISSUER
 docker run --rm --platform linux/amd64 "$image" generate-key | tr -d '\n' \
   | pulumi config set --secret --path secretEnvironment.SIGNING_KEYS
@@ -281,18 +284,35 @@ Another application is deployed the same way, as long as it does what is describ
 Other environment variables are set with `environment`, secret ones with `secretEnvironment`, and those which are to
 hold the URL of the application with `urlEnvironment`. Use one stack per application and environment, and pick a
 `name` for each, as names of Azure SQL servers and function apps must be globally unique. Pulumi adds a random suffix.
-`databaseSchema` names the schema of the application's tables, the one it uses by default, as the apps of the backend
-project take it from `DATABASE_SCHEMA`: `hello_world` for the hello world demo, for example.
+
+### The database
+
+An application has no database unless its stack sets `database`, along with the schema of the application's tables and
+the role the migrate admin process grants access to them, which are required:
+
+```sh
+pulumi config set database true
+pulumi config set databaseSchema hello_world
+pulumi config set databaseRole HelloWorld
+```
+
+The schema is the one the application uses by default, as the apps of the backend project take it from
+`DATABASE_SCHEMA`: `hello_world` for the hello world demo, for example. The deployment provisions this schema and role
+only, as the database may be shared with other applications.
+
+The stack then creates a database server, a database and a container registry, and exports their resource ids as
+`databaseId` and `containerRegistryId`, unless it is given those of another stack. A stack without a database creates
+neither.
 
 ### Sharing a database and a registry
 
-Each stack of an application with a database creates a database server, a database and a container registry by
-default, and exports their resource ids as `databaseId` and `containerRegistryId`. Several applications, such as those
+Several applications, such as those
 of [ncpeh-demo](https://github.com/the-backend-project/ncpeh-demo), can share them instead: the stack of one creates
 them, and the stacks of the others set `databaseId` and `containerRegistryId` to its outputs, as with
 [Event Hubs](#kafka-on-event-hubs). Each may be shared without the other.
 
 ```shell
+pulumi config set database true
 pulumi config set databaseId "$(pulumi stack output databaseId --stack <first stack>)"
 pulumi config set containerRegistryId "$(pulumi stack output containerRegistryId --stack <first stack>)"
 pulumi config set databaseSchema portal
@@ -316,11 +336,7 @@ applications wakes one database instead of one for each, and a subscription's on
 
 An application which doesn't keep state in a database, such as a stub of another service, has no migrate admin
 process: run with `migrate`, its entry point would serve HTTP instead, and the deployment would wait for it to exit
-until it gives up. Deploy it without a database:
-
-```sh
-pulumi config set database false
-```
+until it gives up. Deploy it without a database, by leaving `database` out or setting it to `false`.
 
 The stack then has none of the resources marked † or ‡ in [What is deployed](#what-is-deployed): no database server,
 database, firewall rules, managed identity of the migrate admin process, container registry or migrate admin process.
@@ -485,14 +501,14 @@ repository:
 
 The component takes a name, which its resources are named after, and `FunctionsAppArgs`, built with
 `FunctionsAppArgs.functionsAppArgs(image)`. Every setting but the image has a default, the same as in
-[Configuration](#configuration) but for the database, and the settings are in groups, each a record with a builder of
+[Configuration](#configuration), and the settings are in groups, each a record with a builder of
 its own, which a static method named after the group starts, e.g. `FunctionsAppArgs.Scale.scale()`:
 
 | Group | Settings |
 |---|---|
 | `FunctionsAppArgs` | `image`, `workDirectory` |
 | `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration, and `outputs` |
-| `Database` | `schema`, `databaseId`, `registryId`, which its builder `database(schema, databaseId, registryId)` is given, and `migrateArgs`, `role`, `deployerIp` |
+| `Database` | `schema`, `role`, `databaseId`, `registryId`, which its builder `database(schema, role, databaseId, registryId)` is given, and `migrateArgs`, `deployerIp` |
 | `Scale` | `instanceMemory`, `maximumInstanceCount` |
 | `Alerts` | `emails`, `frequency` |
 | `Functions` | `definitions`, `hostExtensions` |
@@ -503,11 +519,11 @@ constructors of the records, which change when a setting is added. Their methods
 [Main](src/main/java/com/github/thxmasj/backend/deploy/Main.java) is an example: the program of this repository, which
 reads the settings from the stack configuration.
 
-Unlike the stack configuration, the component gives an application no database unless the builder of
+As with the stack configuration, the component gives an application no database unless the builder of
 `FunctionsAppArgs` is given one (see [An application without a database](#an-application-without-a-database)). It
 creates no database or registry of its own either: the program creates them with the components `SqlDatabase` and
 `ContainerRegistry`, or takes those of another stack, and gives the application their resource ids, `databaseId()` and
-`registryId()`, along with its schema. Several applications given the same ids share them (see
+`registryId()`, along with its schema and role. Several applications given the same ids share them (see
 [Sharing a database and a registry](#sharing-a-database-and-a-registry)). The settings of the database, `collation`,
 `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `maxSize` and `administrator`, are in
 `SqlDatabaseArgs`, built with `SqlDatabaseArgs.sqlDatabaseArgs()`. The component's `databaseServer()` and
@@ -523,7 +539,7 @@ import static com.github.thxmasj.backend.deploy.SqlDatabaseArgs.sqlDatabaseArgs;
 var db = new SqlDatabase("hello-world-db", sqlDatabaseArgs().autoPauseDelay(-1).build(), ComponentResourceOptions.Empty);
 var registry = new ContainerRegistry("hello-world-registry", ComponentResourceOptions.Empty);
 var app = new FunctionsApp("hello-world", functionsAppArgs("hello-world-api")
-    .database(database("hello_world", db.databaseId(), registry.registryId()))
+    .database(database("hello_world", "HelloWorld", db.databaseId(), registry.registryId()))
     .alerts(alerts().emails(List.of("ops@example.com")))
     .build(), ComponentResourceOptions.Empty);
 ctx.export("url", app.url());
@@ -543,11 +559,11 @@ and registry of the example above:
 var idpName = new FunctionsAppName("identity-provider", ComponentResourceOptions.Empty);
 var portalName = new FunctionsAppName("portal", ComponentResourceOptions.Empty);
 var idp = new FunctionsApp(idpName, functionsAppArgs("identity-provider-api")
-    .database(database("identity_provider", db.databaseId(), registry.registryId()).role("IdentityProvider"))
+    .database(database("identity_provider", "IdentityProvider", db.databaseId(), registry.registryId()))
     .environment(environment().outputs(Map.of("CLIENTS", clients(portalName.url().applyValue(u -> u + "/callback")))))
     .build(), ComponentResourceOptions.Empty);
 var portal = new FunctionsApp(portalName, functionsAppArgs("portal-api")
-    .database(database("portal", db.databaseId(), registry.registryId()).role("Portal"))
+    .database(database("portal", "Portal", db.databaseId(), registry.registryId()))
     .environment(environment().outputs(Map.of("ISSUER", idpName.url())))
     .build(), ComponentResourceOptions.Empty);
 ```
@@ -570,7 +586,7 @@ Event Hubs is added by components of its own, which `Main` combines with `Functi
 var access = new EventHubsAccess("portal", eventHubs.namespaceId(), ComponentResourceOptions.Empty);
 var trigger = new KafkaTrigger("disclosures", "ncpeh.disclosures", "ncpeh-portal");
 var args = functionsAppArgs("ncpeh-portal")
-    .database(database("portal", db.databaseId(), registry.registryId()).role("Portal"))
+    .database(database("portal", "Portal", db.databaseId(), registry.registryId()))
     // and the application's own KAFKA_* variables in the secrets, if it has Kafka clients
     .environment(environment().secrets(access.triggerEnvironment()))
     .functions(functions().definitions(List.of(trigger.definition())).hostExtensions(KafkaTrigger.HOST_EXTENSIONS))
@@ -675,12 +691,12 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 |---|---|---|
 | `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
-| `database` | `true` | Whether the application has a database. With `false`, the settings of the database, from `migrateArgs` to `containerRegistryId`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
+| `database` | `false` | Whether the application has a database, which the stack creates, along with a registry, unless `databaseId` and `containerRegistryId` are set. See [The database](#the-database). With `false`, the settings of the database, from `migrateArgs` to `containerRegistryId`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
 | `environment` | `{}` | Additional environment variables for the application and the migrate admin process |
 | `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and kept in a Key Vault, which the app settings refer to. See [Secrets](#secrets). |
 | `urlEnvironment` | `[]` | Environment variables for the application and the migrate admin process set to the URL of the application, `https://` and its host name without a trailing slash |
-| `databaseRole` | `App` | Role given access to the schema by the migrate admin process, and to the application's user. Not used by another application sharing the database. |
+| `databaseRole` | | Role given access to the schema by the migrate admin process, and to the application's user, required for an application with a database. Not used by another application sharing the database. |
 | `databaseSchema` | | Schema holding the state machine's tables, required for an application with a database. Not used by another application sharing the database. |
 | `databaseCollation` | `Norwegian_100_CS_AS_SC_UTF8` | Collation of the database. This and the settings of the database below, to `databaseMaxSize`, apply when the stack creates the database. |
 | `databaseMinCapacity` | `0.5` | Minimum number of vCores of the database while it is not paused |

@@ -20,7 +20,11 @@ public class FunctionsAppArgsTest {
       "/subscriptions/s/resourceGroups/shared/providers/Microsoft.ContainerRegistry/registries/sharedregistry");
 
   private static FunctionsAppArgs.Database.Builder database(String schema) {
-    return FunctionsAppArgs.Database.database(schema, DATABASE_ID, REGISTRY_ID);
+    return database(schema, "Demo");
+  }
+
+  private static FunctionsAppArgs.Database.Builder database(String schema, String role) {
+    return FunctionsAppArgs.Database.database(schema, role, DATABASE_ID, REGISTRY_ID);
   }
 
   @Test
@@ -32,7 +36,7 @@ public class FunctionsAppArgsTest {
     assertThat(args.environment().outputs()).isEmpty();
     assertThat(args.environment().urlVariables()).isEmpty();
     assertThat(args.database()).isEqualTo(new FunctionsAppArgs.Database(
-        "demo", DATABASE_ID, REGISTRY_ID, List.of("migrate"), "App", null));
+        "demo", "Demo", DATABASE_ID, REGISTRY_ID, List.of("migrate"), null));
     assertThat(args.scale()).isEqualTo(new FunctionsAppArgs.Scale(512, 10));
     assertThat(args.alerts()).isEqualTo(new FunctionsAppArgs.Alerts(List.of(), 15));
     assertThat(args.functions().definitions()).isEmpty();
@@ -51,11 +55,12 @@ public class FunctionsAppArgsTest {
   @Test
   void aGroupKeepsTheDefaultsOfWhatIsntSet() {
     FunctionsAppArgs args = functionsAppArgs("demo")
-        .database(database("shop").role("Shop"))
+        .database(database("shop", "Shop").deployerIp("192.0.2.1"))
         .build();
 
     assertThat(args.database().schema()).isEqualTo("shop");
     assertThat(args.database().role()).isEqualTo("Shop");
+    assertThat(args.database().deployerIp()).isEqualTo("192.0.2.1");
     assertThat(args.database().migrateArgs()).containsExactly("migrate");
   }
 
@@ -64,6 +69,14 @@ public class FunctionsAppArgsTest {
     assertThatThrownBy(() -> database(null).build()).isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> database(" ").build()).isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> database("dbo").build()).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void anApplicationWithADatabaseHasARoleOfItsOwn() {
+    assertThatThrownBy(() -> database("demo", null).build()).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> database("demo", " ").build()).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> database("demo", "public").build()).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> database("demo", "db_owner").build()).isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

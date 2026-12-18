@@ -47,12 +47,13 @@ public final class Main {
     config.getObject("urlEnvironment", TypeShape.list(String.class)).ifPresent(environment::urlVariables);
     args.environment(environment);
 
-    if (config.getBoolean("database").orElse(true)) {
+    if (config.getBoolean("database").orElse(false)) {
       String schema = optional(config, "databaseSchema").orElseThrow(() ->
           new IllegalArgumentException("databaseSchema is required for an application with a database"));
-      var database = database(schema, databaseId(ctx, config, name), registryId(ctx, config, name));
+      String role = optional(config, "databaseRole").orElseThrow(() ->
+          new IllegalArgumentException("databaseRole is required for an application with a database"));
+      var database = database(schema, role, databaseId(ctx, config, name), registryId(ctx, config, name));
       config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(database::migrateArgs);
-      config.get("databaseRole").ifPresent(database::role);
       optional(config, "deployerIp").ifPresent(database::deployerIp);
       args.database(database);
     }
