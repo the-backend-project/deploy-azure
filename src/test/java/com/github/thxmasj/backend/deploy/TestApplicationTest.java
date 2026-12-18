@@ -33,19 +33,24 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/// Deploys the hello world demo of the backend libraries locally, the way the deployment to Azure does: runs its image
+/// Deploys the test application of this repository locally, the way the deployment to Azure does: runs its image
 /// with `migrateArgs` as the migrate admin process, which may only create schemas and tables, and then runs the
 /// function package built from the image with its launcher, as the Functions host does. Both are configured with the
-/// environment variables the deployment sets. The image is built from the release of the backend libraries in
-/// `backend.version` of the pom, which the apps of that release follow the conventions of.
+/// environment variables the deployment sets. The test application, in `src/test/app`, does what the README requires of
+/// an application and nothing more, so the test shows that the deployment relies on no more than that: its migrate
+/// admin process creates a table, which its endpoint reads, logged in as a user which may only do what the migrate admin
+/// process granted its role, and it writes a line for monitoring.
 ///
-/// `bin/test-hello-world.sh` builds the image, starts SQL Server with the database of the demo, and runs the tests with
-/// the image in the system property `helloWorldImage`. Without it, this test is skipped. The package runs on the
-/// machine itself, which must be `linux/amd64`, as Azure Functions is. The database is logged in to with passwords,
-/// where Azure uses managed identities.
-public class HelloWorldTest {
+/// `bin/test-application.sh` builds the image, or takes the one in `TEST_IMAGE`, starts SQL Server with the database of
+/// the test application, and runs the tests with the image in the system property `testImage`. Without it, this test
+/// is skipped. The package runs on the machine itself, which must be `linux/amd64`, as Azure Functions is. The database
+/// is logged in to with passwords, where Azure uses managed identities.
+public class TestApplicationTest {
 
-  private static final String IMAGE = System.getProperty("helloWorldImage", "");
+  private static final String IMAGE = System.getProperty("testImage", "");
+  /// The tag `bin/test-application.sh` builds the test application with, whose greeting and line for monitoring the test
+  /// checks. Another image is only expected to answer.
+  private static final String TEST_APPLICATION = "test-application";
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   @TempDir
@@ -53,7 +58,7 @@ public class HelloWorldTest {
 
   @BeforeAll
   static void imageIsBuilt() {
-    assumeTrue(!IMAGE.isBlank(), "helloWorldImage is not set, see bin/test-hello-world.sh");
+    assumeTrue(!IMAGE.isBlank(), "testImage is not set, see bin/test-application.sh");
     assumeTrue(
         System.getProperty("os.name").equals("Linux") && System.getProperty("os.arch").equals("amd64"),
         "The function package runs on linux/amd64 only"
@@ -61,14 +66,14 @@ public class HelloWorldTest {
   }
 
   @Test
-  void theMigrateAdminProcessCreatesTheSchemaAndThePackageServesTheDemoOnItsPort() throws Exception {
+  void theMigrateAdminProcessCreatesTheSchemaAndThePackageServesTheApplicationOnItsPort() throws Exception {
     ContainerImage image = ContainerImage.inspect(IMAGE);
 
     // The host network, as the migrate admin process reaches the database where the test does
     List<String> migrate = new ArrayList<>(List.of("docker", "run", "--rm", "--network=host"));
-    database(env("HELLO_WORLD_ADMIN_USER"), env("HELLO_WORLD_ADMIN_PASSWORD")).forEach((name, value) ->
+    database(env("TEST_ADMIN_USER"), env("TEST_ADMIN_PASSWORD")).forEach((name, value) ->
         migrate.addAll(List.of("--env", name + "=" + value)));
-    migrate.add("--env=DATABASE_ROLE=" + env("HELLO_WORLD_ROLE"));
+    migrate.add("--env=DATABASE_ROLE=" + env("TEST_ROLE"));
     migrate.add(image.id());
     migrate.addAll(FunctionsAppArgs.Database.database().build().migrateArgs());
     assertThat(run(migrate)).as("exit code of the migrate admin process").isZero();
@@ -82,27 +87,30 @@ public class HelloWorldTest {
     ProcessBuilder builder = new ProcessBuilder("/bin/sh", app.resolve(FunctionPackage.LAUNCHER).toString())
         .redirectErrorStream(true);
     builder.environment().put("FUNCTIONS_CUSTOMHANDLER_PORT", Integer.toString(port));
-    builder.environment().putAll(database(env("HELLO_WORLD_USER"), env("HELLO_WORLD_PASSWORD")));
+    builder.environment().putAll(database(env("TEST_USER"), env("TEST_PASSWORD")));
     Process process = builder.start();
     List<String> lines = Collections.synchronizedList(new ArrayList<>());
     Thread output = Thread.ofVirtual().start(() -> collect(process, lines));
     try (HttpClient client = HttpClient.newHttpClient()) {
-      awaitHealthy(client, port, process, lines);
+      awaitListening(client, port, process, lines);
       HttpResponse<String> response = get(client, port, "/");
       assertThat(response.statusCode()).isEqualTo(200);
-      assertThat(response.body()).contains("Hello, world!");
+      if (IMAGE.equals(TEST_APPLICATION))
+        assertThat(response.body()).isEqualTo("Hello from the database");
     } finally {
       process.destroy();
       if (!process.waitFor(30, TimeUnit.SECONDS))
         process.destroyForcibly();
       output.join(Duration.ofSeconds(5));
     }
-    // The event of the greeting, which the alerts would count if it had a severity calling for attention
+    if (!IMAGE.equals(TEST_APPLICATION))
+      return;
+    // The line of the greeting, with the fields the query of the alerts reads, as the README describes them
     assertThat(events(lines))
         .anySatisfy(event -> {
-          assertThat(event.path("eventType").asString("")).isEqualTo("Greeting requested");
-          assertThat(event.path("severity").asString("")).isEqualTo("INFO");
-          assertThat(event.has("entityType")).isTrue();
+          assertThat(event.path("severity").asString("")).isIn("INFO", "WARNING", "ERROR", "CRITICAL");
+          for (String field : List.of("entityType", "eventType", "entityId", "correlationId", "message"))
+            assertThat(event.path(field).isString()).as(field).isTrue();
           assertThat(event.path("eventNumber").isIntegralNumber()).isTrue();
         });
   }
@@ -113,7 +121,7 @@ public class HelloWorldTest {
     return Map.of(
         "DATABASE_HOST", "localhost",
         "DATABASE_PORT", env("DATABASE_PORT"),
-        "DATABASE_NAME", env("HELLO_WORLD_DATABASE"),
+        "DATABASE_NAME", env("TEST_DATABASE"),
         "DATABASE_TRUST_SERVER_CERTIFICATE", "true",
         "DATABASE_USER", user,
         "DATABASE_PASSWORD", password
@@ -123,7 +131,7 @@ public class HelloWorldTest {
   private static String env(String name) {
     String value = System.getenv(name);
     if (value == null || value.isBlank())
-      throw new IllegalStateException(name + " is not set, see bin/test-hello-world.sh");
+      throw new IllegalStateException(name + " is not set, see bin/test-application.sh");
     return value;
   }
 
@@ -161,7 +169,7 @@ public class HelloWorldTest {
     try (BufferedReader reader = new BufferedReader(
         new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
       for (String line = reader.readLine(); line != null; line = reader.readLine()) {
-        System.out.println("hello-world: " + line);
+        System.out.println("application: " + line);
         lines.add(line);
       }
     } catch (IOException e) {
@@ -169,15 +177,16 @@ public class HelloWorldTest {
     }
   }
 
-  private static void awaitHealthy(HttpClient client, int port, Process process, List<String> lines)
+  /// Waits until the application answers, whatever it answers
+  private static void awaitListening(HttpClient client, int port, Process process, List<String> lines)
       throws InterruptedException, IOException {
     Instant deadline = Instant.now().plusSeconds(60);
     while (Instant.now().isBefore(deadline)) {
       if (!process.isAlive())
         throw new IllegalStateException("The application exited with " + process.exitValue() + ": " + lines);
       try {
-        if (get(client, port, "/health").statusCode() == 200)
-          return;
+        get(client, port, "/");
+        return;
       } catch (ConnectException | HttpTimeoutException e) {
         // Not listening yet
       }

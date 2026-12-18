@@ -7,13 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Reads the backend libraries, which the tests use, and writes the library of this repository
+      # Writes the library of this repository
       packages: write
     steps:
       - uses: actions/checkout@v7
-      # set-up-maven writes a settings.xml with the credentials of the repository github, which the pom reads the
-      # backend libraries from and deploys to. It takes them from the environment variables GITHUB_ACTOR and
-      # GITHUB_TOKEN. It restores the Maven repository of the build, which the workflow Build saves.
+      # set-up-maven writes a settings.xml with the credentials of the repository github, which the pom deploys to. It
+      # takes them from the environment variables GITHUB_ACTOR and GITHUB_TOKEN. It restores the Maven repository of the
+      # build, which the workflow Build saves.
       - name: Set up Maven
         uses: the-backend-project/agents/.github/actions/set-up-maven@main
       # The deploy plugin is resolved only here, so its checksums may be missing, while checksum mismatches still fail

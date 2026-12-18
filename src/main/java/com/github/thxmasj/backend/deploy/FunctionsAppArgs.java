@@ -20,9 +20,10 @@ import java.util.Objects;
 ///     .build();
 /// ```
 ///
-/// @param image local container image of the application, for `linux/amd64`. Its entry point serves HTTP on `$PORT`,
-///     and, with a database, it reads its database configuration from `DATABASE_*` environment variables like the apps
-///     do.
+/// @param image container image of the application, for `linux/amd64`, local or in a registry, which it is pulled from
+///     if it isn't in the local Docker engine (see [ContainerImage#inspect(String)]). Its entry point serves HTTP on
+///     `$PORT`, and, with a database, it reads its database configuration from `DATABASE_*` environment variables like
+///     the apps do.
 /// @param environment the environment variables of the application
 /// @param database the database, and how it is provisioned, or `null` for an application without a database
 /// @param scale how the function app scales
@@ -49,7 +50,7 @@ public record FunctionsAppArgs(
 
   /// A builder of the arguments, with the defaults of every setting but the image
   ///
-  /// @param image local container image of the application, see [#image()]
+  /// @param image container image of the application, see [#image()]
   public static Builder functionsAppArgs(String image) {
     return new Builder(image);
   }
@@ -142,8 +143,10 @@ public record FunctionsAppArgs(
   /// @param variables additional environment variables for the application and the migrate admin process, if any
   /// @param outputs additional environment variables for the application and the migrate admin process, if any, whose
   ///     values are outputs of other resources, e.g. the URL of another application, see [FunctionsAppName#url()]
-  /// @param secrets additional environment variables for the application only, kept secret by Pulumi, e.g. keys and
-  ///     credentials, and the app settings the [Functions] refer to
+  /// @param secrets additional environment variables for the application only, e.g. keys and credentials, and the app
+  ///     settings the [Functions] refer to. They are kept secret by Pulumi, and in a Key Vault of the application, which
+  ///     its app settings refer to, see [FunctionsApp]. Their names may only have letters, digits, hyphens and
+  ///     underscores.
   /// @param urlVariables names of environment variables for the application and the migrate admin process, if any,
   ///     which are set to the URL of the application, `https://` and its host name, e.g. the issuer of an identity
   ///     provider

@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -42,6 +44,61 @@ public class ContainerImageTest {
   public void whenOtherPlatformThenFails() {
     assertThatThrownBy(() -> ContainerImage.parse("app", "sha256:abc\nlinux/arm64\nE /app\n\n"))
         .hasMessageContaining("linux/arm64");
+  }
+
+  @Test
+  public void whenImageIsLocalThenItIsNotPulled() {
+    FakeDocker docker = new FakeDocker(true, "sha256:abc\nlinux/amd64\nE /app\n\n");
+    assertThat(ContainerImage.inspect("app", docker).id()).isEqualTo("sha256:abc");
+    assertThat(docker.commands).noneMatch(c -> c.getFirst().equals("pull"));
+  }
+
+  @Test
+  public void whenImageIsNotLocalThenItIsPulledForTheFunctionsPlatform() {
+    String reference = "ghcr.io/the-backend-project/hello-world-api@sha256:def";
+    FakeDocker docker = new FakeDocker(false, "sha256:abc\nlinux/amd64\nE /app\n\n");
+    assertThat(ContainerImage.inspect(reference, docker).id()).isEqualTo("sha256:abc");
+    assertThat(docker.commands).contains(List.of("pull", "--platform", "linux/amd64", reference));
+    assertThat(docker.commands.getLast()).startsWith("image", "inspect").endsWith(reference);
+  }
+
+  @Test
+  public void whenPulledImageIsForOtherPlatformThenFails() {
+    FakeDocker docker = new FakeDocker(false, "sha256:abc\nlinux/arm64\nE /app\n\n");
+    assertThatThrownBy(() -> ContainerImage.inspect("app", docker))
+        .hasMessageContaining("pull it with --platform linux/amd64");
+  }
+
+  /// Docker with an image that is only local once pulled, unless it is local from the start
+  private static final class FakeDocker implements ContainerImage.Docker {
+
+    private final List<List<String>> commands = new ArrayList<>();
+    private final String inspectOutput;
+    private boolean local;
+
+    FakeDocker(boolean local, String inspectOutput) {
+      this.local = local;
+      this.inspectOutput = inspectOutput;
+    }
+
+    @Override
+    public String run(String... arguments) {
+      return tryRun(arguments).orElseThrow(() -> new IllegalStateException("docker failed"));
+    }
+
+    @Override
+    public Optional<String> tryRun(String... arguments) {
+      commands.add(List.of(arguments));
+      return switch (arguments[0]) {
+        case "pull" -> {
+          local = true;
+          yield Optional.of("");
+        }
+        case "image" -> local ? Optional.of(inspectOutput) : Optional.empty();
+        default -> throw new IllegalArgumentException(String.join(" ", arguments));
+      };
+    }
+
   }
 
   @Test

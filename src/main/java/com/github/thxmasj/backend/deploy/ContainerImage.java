@@ -8,10 +8,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /// A container image in the local Docker engine. The application is distributed as an image, which is run as is for
-/// the migrate admin process, and whose file system is repackaged for Azure Functions.
+/// the migrate admin process, and whose file system is repackaged for Azure Functions. An image that isn't in the local
+/// Docker engine is pulled, such as one a release published to a registry.
 ///
 /// @param entrypoint the entry point of the image, which arguments given when running it are passed to
 /// @param cmd the arguments passed to the entry point when running the image without arguments
@@ -20,13 +22,51 @@ public record ContainerImage(String id, String platform, List<String> entrypoint
   /// The platform Azure Functions runs on
   public static final String PLATFORM = "linux/amd64";
 
+  /// Inspects the image in the local Docker engine, pulling it for [#PLATFORM] first if it isn't there
+  ///
+  /// @param reference a reference to the image as Docker takes it, such as `hello-world-api`, or one in a registry,
+  ///     pinned by digest as in `ghcr.io/the-backend-project/hello-world-api@sha256:...`
   public static ContainerImage inspect(String reference) {
+    return inspect(reference, new Docker() {
+      @Override
+      public String run(String... arguments) {
+        return docker(arguments);
+      }
+
+      @Override
+      public Optional<String> tryRun(String... arguments) {
+        return ContainerImage.tryRun(command(arguments));
+      }
+    });
+  }
+
+  static ContainerImage inspect(String reference, Docker docker) {
     // An image may lack Entrypoint or Cmd altogether, which index gives as nothing rather than failing on, as
     // .Config.Cmd does with some Docker engines. Each argument is on a line of its own, after E for the entry point
     // or C for Cmd.
     String format = "{{.Id}}\n{{.Os}}/{{.Architecture}}\n"
         + "{{range index .Config \"Entrypoint\"}}E {{println .}}{{end}}{{range index .Config \"Cmd\"}}C {{println .}}{{end}}";
-    return parse(reference, docker("image", "inspect", "--format", format, reference));
+    Optional<String> output = docker.tryRun("image", "inspect", "--format", format, reference);
+    if (output.isPresent())
+      return parse(reference, output.get());
+    System.err.println("Pulling " + reference + " for " + PLATFORM);
+    docker.run("pull", "--platform", PLATFORM, reference);
+    return parse(reference, docker.run("image", "inspect", "--format", format, reference));
+  }
+
+  /// The Docker CLI
+  interface Docker {
+
+    /// Runs `docker` with the arguments, failing if it fails
+    ///
+    /// @return what it wrote to stdout
+    String run(String... arguments);
+
+    /// Runs `docker` with the arguments, without showing what it writes to stderr
+    ///
+    /// @return what it wrote to stdout, or nothing if it failed
+    Optional<String> tryRun(String... arguments);
+
   }
 
   /// @param output the id, the platform, and each argument of the entry point and Cmd on a line of its own, after `E `
@@ -43,7 +83,7 @@ public record ContainerImage(String id, String platform, List<String> entrypoint
     );
     if (!image.platform().equals(PLATFORM))
       throw new IllegalArgumentException("Image " + reference + " is for " + image.platform() + ", not " + PLATFORM
-          + ". Build it with --platform " + PLATFORM + ".");
+          + ". Build or pull it with --platform " + PLATFORM + ".");
     return image;
   }
 
@@ -93,9 +133,26 @@ public record ContainerImage(String id, String platform, List<String> entrypoint
   }
 
   private static String docker(String... arguments) {
+    return run(command(arguments));
+  }
+
+  private static List<String> command(String... arguments) {
     List<String> command = new ArrayList<>(List.of("docker"));
     command.addAll(List.of(arguments));
-    return run(command);
+    return command;
+  }
+
+  private static Optional<String> tryRun(List<String> command) {
+    try {
+      Process process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+      String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      return process.waitFor() == 0 ? Optional.of(output) : Optional.empty();
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to run " + String.join(" ", command), e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
   }
 
   private static String run(List<String> command) {

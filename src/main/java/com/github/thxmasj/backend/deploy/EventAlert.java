@@ -21,8 +21,8 @@ import java.util.List;
 import java.util.Locale;
 
 /// The alert on the events of a severity, for each of the severities which call for attention. An application writes
-/// its events for monitoring as lines of JSON to stdout, with `JsonLinesListener` of the core module, which the
-/// Functions host logs as traces in Application Insights. The alert is a log search alert of Azure Monitor on the
+/// its events for monitoring as lines of JSON to stdout, in the format the README describes in "What an application has
+/// to do", which the Functions host logs as traces in Application Insights. The alert is a log search alert of Azure Monitor on the
 /// traces which are lines of the severity. It is split by the dimensions, so an alert is fired for each entity type
 /// and event type which has events of the severity.
 public enum EventAlert {

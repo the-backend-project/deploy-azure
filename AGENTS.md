@@ -1,24 +1,21 @@
 # Conventions for coding agents
 
-deploy-azure deploys applications built with the libraries of
-[the backend project](https://github.com/the-backend-project/backend) to Azure Functions. It follows the conventions of
+deploy-azure deploys applications to Azure Functions, such as those built with the libraries of
+[the backend project](https://github.com/the-backend-project/backend). It follows the conventions of
 the backend's [AGENTS.md](https://github.com/the-backend-project/backend/blob/main/AGENTS.md) where they apply here. In
 particular:
 
 - Target Java 25, and don't use language features or APIs newer than Java 25. Unlike the backend libraries, this isn't
   a JPMS module, as Pulumi and its providers aren't.
-- Run `mvn verify` before opening a pull request. Reading the backend libraries, which the tests use, from GitHub
-  Packages needs a token (see the README). Without one, as in a Docker sandbox, install `core` of the release in
-  `backend.version` from its tag in the backend repository instead, after setting its version with `versions:set`,
-  and build with `-Daether.artifactResolver.postProcessor.trustedChecksums=false`, as that jar isn't the published one
-  whose checksum is recorded. Say so in the pull request, and don't record checksums from such a build.
+- Run `mvn verify` before opening a pull request. It needs no token: the build depends on nothing from GitHub Packages.
 - After a change to what is deployed, or to `ContainerImage`, `FunctionPackage` or the migrate admin process, run
-  `bin/test-hello-world.sh`, which deploys the hello world demo locally. It needs a `linux/amd64` machine with Docker;
-  where there is none, as on arm64, CI runs it, so check the build of the pull request.
-- The deployment relies on the conventions of the apps, which the backend project describes in
-  [Deploying the applications](https://the-backend-project.github.io/backend/deployment/). Don't rely on more of an
-  application than that page describes. A change that needs more is a change of the conventions: raise it in an issue
-  of the backend project first.
+  `bin/test-application.sh`, which deploys the test application in `src/test/app` locally. It needs a `linux/amd64`
+  machine with Docker; where there is none, as on arm64, CI runs it, so check the build of the pull request.
+- The deployment relies on what the README requires of an application, in
+  [What an application has to do](README.md#what-an-application-has-to-do), and the test application does exactly
+  that. Don't rely on more of an application than that section describes. A change that needs more changes the
+  requirements: describe it there and in the test application, and open an issue in the backend project, whose apps
+  follow them.
 - After adding or upgrading a dependency or plugin, record the checksums and sort `.mvn/checksums/checksums.sha256`
   with `LC_ALL=C sort`, as the backend project does (see the README).
 - Keep the README in line with the change.
@@ -58,7 +55,8 @@ is missing.
 - `/fix N` takes issue N from the board to a pull request, following the conventions above. See
   [The `/fix` skill](https://github.com/the-backend-project/agents#the-fix-skill).
 - `/release [V]` releases the repository's library to GitHub Packages, as version V or one it proposes from the changes,
-  raises `main` to the next snapshot and opens issues in the repositories that have to adapt. See
+  and opens issues in the repositories that have to adapt. The poms on `main` keep the version `main-SNAPSHOT`, which a
+  release doesn't change. See
   [The `/release` skill](https://github.com/the-backend-project/agents#the-release-skill).
 - `/fix`, `/release` and this part of `AGENTS.md` are copied from
   [the-backend-project/agents](https://github.com/the-backend-project/agents), and a check fails when a copy differs.

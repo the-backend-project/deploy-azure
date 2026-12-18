@@ -1,17 +1,17 @@
 # deploy-azure
 
-deploy-azure is a [Pulumi](https://www.pulumi.com) program written in Java, which deploys the
-[apps](https://the-backend-project.github.io/backend/apps/) of [the backend project](https://github.com/the-backend-project/backend), or any other
-application built the same way, to [Azure Functions](https://learn.microsoft.com/azure/azure-functions/) on the Flex
-Consumption plan with a serverless Azure SQL database, or without a database. Both scale to zero: you pay for the
-function app only while it handles requests, and for the database's compute only while it has connections. Its
-component `FunctionsApp` is also a library, for a Pulumi program of your own (see
-[Using the component](#using-the-component)).
+deploy-azure is a [Pulumi](https://www.pulumi.com) program written in Java, which deploys an application to
+[Azure Functions](https://learn.microsoft.com/azure/azure-functions/) on the Flex Consumption plan with a serverless
+Azure SQL database, or without a database. Both scale to zero: you pay for the function app only while it handles
+requests, and for the database's compute only while it has connections. Its component `FunctionsApp` is also a
+library, for a Pulumi program of your own (see [Using the component](#using-the-component)).
 
-An application is deployed with the conventions of the apps: its container image, the environment variables it reads,
-its migrate admin process and the lines it writes for monitoring. The backend project describes them in
-[Deploying the applications](https://the-backend-project.github.io/backend/deployment/), and the tests of this repository check them against the
-hello world demo of a release of the backend libraries (see [Building and testing](#building-and-testing)).
+Any application can be deployed that does what is described in
+[What an application has to do](#what-an-application-has-to-do): a container image serving HTTP, the environment
+variables it reads, a migrate admin process, and the lines it writes for monitoring. The
+[apps](https://the-backend-project.github.io/backend/apps/) of [the backend project](https://github.com/the-backend-project/backend)
+do, such as its hello world demo and identity provider. The tests of this repository deploy a test application which
+does exactly that and no more (see [Building and testing](#building-and-testing)).
 
 ## What is deployed
 
@@ -23,12 +23,15 @@ database, which is the default (see [An application without a database](#an-appl
   only, so there are no passwords. Its administrator is the user or service principal the Azure CLI is logged in as.
 - A function app on the Flex Consumption plan, with a storage account for the Functions host and the deployment
   package, which the app accesses with its system-assigned managed identity.
-- † A user-assigned managed identity, which the application logs in to the database as.
+- A user-assigned managed identity, which the application reads its secrets as, and logs in to the database as.
+- A Key Vault, which keeps the secret environment variables of the application, `secretEnvironment`. The app settings
+  of the function app are [Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references)
+  to them, which the Functions host resolves with the user-assigned identity. See [Secrets](#secrets).
 - † Another user-assigned managed identity, which the migrate admin process logs in to the database as, and a
   container registry of the Basic tier, which it pulls the application's image from.
 - † A container group in Azure Container Instances, which runs the migrate admin process once for each image.
 - Application Insights with a Log Analytics workspace, which collects what the application writes to stdout.
-- Alert rules in Azure Monitor on the events the application writes for [monitoring](https://the-backend-project.github.io/backend/monitoring/#on-azure), one for
+- Alert rules in Azure Monitor on the [lines the application writes for monitoring](#the-lines-for-monitoring), one for
   each of the severities warning, error and critical, and an action group which sends the alerts by email, if there
   are addresses to send them to.
 - Optionally, an Event Hubs namespace with event hubs, which the application produces records to and consumes records
@@ -56,13 +59,83 @@ a web server to which the Functions host proxies every request. Flex Consumption
 the deployment package is built from the file system of the image: the executable along with the C library it is
 linked with, and a launcher script which passes the port the Functions host chooses on to the application in `PORT`.
 
+## What an application has to do
+
+This is what the deployment relies on an application to do, and all it relies on. The test application in
+[`src/test/app`](src/test/app) does exactly this, and the tests deploy it (see
+[Building and testing](#building-and-testing)).
+
+### The image
+
+The application is a container image for `linux/amd64`, whose entry point, with an absolute path to the executable,
+serves HTTP on the port in the environment variable `PORT`. Flex Consumption doesn't run container images, so the
+deployment builds a package from the file system of the image, and runs the entry point outside a container, as a
+custom handler. The executable must therefore run on its own, with only what is in the image: it is linked statically,
+or dynamically against a C library which the image holds along with its dynamic loader (`ld-linux-*.so*` or
+`ld-musl-*.so*`), which the package then runs it with. An image built from `scratch` with a native executable linked
+with glibc, and glibc copied in, as the apps of the backend project are, does. The application is run with the entry
+point and the image's `Cmd`, as `docker run` runs the image without arguments.
+
+### The environment
+
+The deployment sets these environment variables:
+
+| Variable | Set to |
+|---|---|
+| `PORT` | The port to serve HTTP on. Set for the application, not the migrate admin process. |
+| `DATABASE_HOST` | The host name of the Azure SQL server |
+| `DATABASE_NAME` | The name of the database |
+| `DATABASE_SCHEMA` | `databaseSchema` of the configuration, if it is set. Otherwise the application uses a schema of its own choosing. |
+| `DATABASE_AUTHENTICATION` | `ActiveDirectoryManagedIdentity`: log in to the database with an access token of a managed identity, for the resource `https://database.windows.net/` (see [Microsoft Entra authentication](#microsoft-entra-authentication)) |
+| `DATABASE_USER` | The client id of the managed identity to log in as, one for the application and another for the migrate admin process. The application runs in Azure Functions, and the migrate admin process in Azure Container Instances, which give it the tokens of the identity in different ways (see [Tokens in the application](#tokens-in-the-application)). |
+| `DATABASE_ROLE` | The role which the migrate admin process grants access to the schema, and which the application's user is member of. Set for the migrate admin process, not the application. |
+
+The variables `DATABASE_*` are set only for an application with a database, and there are no passwords. The others are
+those of the configuration: `environment` and `urlEnvironment` for both, `secretEnvironment` for the application only,
+and the Kafka settings of [Kafka on Event Hubs](#kafka-on-event-hubs). Which of them an application reads is its own.
+
+### The migrate admin process
+
+For an application with a database, running the entry point with the arguments in `migrateArgs`, `migrate` by default,
+is the migrate admin process: these arguments replace the image's `Cmd`. It creates or updates the schema and its
+tables, grants the role in `DATABASE_ROLE` access to them, and exits, with status 0 if it succeeded, as the deployment
+fails otherwise. It is run again with each new image, so it must be idempotent. It logs in as a user which may create
+schemas and tables and nothing else, and which owns the schemas it creates, which lets it grant access to them. It must
+not need more, such as creating users or roles.
+
+### The lines for monitoring
+
+The application writes its events for monitoring to stdout, one JSON object on a line of its own, which the Functions
+host collects as traces in Application Insights. The [alerts](#what-is-deployed) count the lines whose field `severity`
+is `WARNING`, `ERROR` or `CRITICAL`, by `entityType` and `eventType`:
+
+| Field | Value |
+|---|---|
+| `severity` | `INFO`, `WARNING`, `ERROR` or `CRITICAL`, upper case. Lines of severity `INFO` are not counted. |
+| `entityType` | A string: the type of the entity the event happened to. May be left out, e.g. for a failure of no event, which is counted under `-`. |
+| `eventType` | A string: the type of the event. May be left out as `entityType`. |
+| `entityId` | A string: the id of the entity |
+| `eventNumber` | A number: the event's number in the entity's log |
+| `correlationId` | A string, which tells what the event belongs to, e.g. a request |
+| `message` | A string, which says what happened |
+
+The alerts show `entityId`, `eventNumber`, `correlationId` and `message`, which may be left out too. Other fields, such
+as `time`, are kept in the line, and the application may write other lines too, which are not JSON objects, or have no
+such severity:
+
+```json
+{"time":"2026-12-15T12:00:00Z","severity":"ERROR","message":"Attempts exhausted on Notification 9f0c5a2e-…","entityType":"Notification","entityId":"9f0c5a2e-…","eventNumber":7,"eventType":"Attempts exhausted","correlationId":"SYS-1234"}
+```
+
+[`event-lines.jsonl`](src/test/resources/event-lines.jsonl) has more examples, which the tests check the alerts against.
+The apps of the backend project write these lines with its `JsonLinesListener` (see
+[Monitoring](https://the-backend-project.github.io/backend/monitoring/)).
+
 ## Requirements
 
-- Java 25 and Maven 3.9 or later. The tests read the backend libraries from GitHub Packages, which needs a token
-  with `read:packages` also for a public package: add it to `~/.m2/settings.xml` as the password of a server with the
-  id `github`, with your GitHub user name.
-- [Docker](https://docs.docker.com/get-docker/), to build the image, build the deployment package from it, and push it
-  to the registry
+- Java 25 and Maven 3.9 or later
+- [Docker](https://docs.docker.com/get-docker/), to pull or build the image, build the deployment package from it, and
+  push it to the registry
 - The [Pulumi CLI](https://www.pulumi.com/docs/iac/download-install/)
 - The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), logged in with `az login` to a subscription
   where you may create role assignments, for example as Owner. Pulumi uses the same login. The user or service
@@ -108,18 +181,13 @@ The deployment has been tested in `swedencentral`.
 
 ## Deploying the hello world demo
 
-Build the image of the [demo](https://the-backend-project.github.io/backend/hello-world/) for the platform Azure Functions runs on, in a checkout of
-[the backend project](https://github.com/the-backend-project/backend):
-
-```shell
-docker build --platform linux/amd64 -f modules/apps/hello-world/api/Dockerfile -t hello-world-api .
-```
-
-On an arm64 machine, such as a Mac with Apple Silicon, the build is emulated, and the native image takes long to
-build: around 50 minutes with QEMU emulation, even with `--build-arg NATIVE_IMAGE_OPTS=-Ob`, which builds a less
-optimized image faster. Emulating with Rosetta instead, if your Docker supports it, e.g. in the virtual machine
-settings of Docker Desktop or Rancher Desktop, should be considerably faster. Building on an amd64 machine avoids
-emulation altogether.
+A [release](https://github.com/the-backend-project/backend/releases) of the backend project, from 0.6.0 on, publishes
+the image of the [demo](https://the-backend-project.github.io/backend/hello-world/) for the platform Azure Functions
+runs on, as `ghcr.io/the-backend-project/hello-world-api` (see
+[the images of a release](https://the-backend-project.github.io/backend/deployment/#the-images-of-a-release)). Pin
+it by its digest, which the summary of the release's run of the workflow
+[Publish package to GitHub Packages](https://github.com/the-backend-project/backend/actions/workflows/maven-deploy.yml)
+lists, as a tag can be pushed again. The images are public, so pulling them needs no login.
 
 Build the Pulumi program, in a checkout of this repository:
 
@@ -132,31 +200,45 @@ Then, in the same directory, create a stack, configure it, and deploy:
 ```shell
 pulumi stack init hello-world
 pulumi config set azure-native:location swedencentral
-pulumi config set image hello-world-api
+pulumi config set image ghcr.io/the-backend-project/hello-world-api@sha256:<digest>
 pulumi up
 ```
 
-Choose a region as described in [Regions](#regions). When done, `pulumi stack output url` is the address of the demo.
-`pulumi destroy` deletes everything again.
+Choose a region as described in [Regions](#regions). The deployment pulls the image for `linux/amd64` if it isn't in
+the local Docker engine, also on an arm64 machine. When done, `pulumi stack output url` is the address of the demo.
+`pulumi destroy` deletes everything again. To deploy another release, set `image` to its digest and run `pulumi up`
+again, which migrates the database and deploys the new image.
+
+### Building the image yourself
+
+Instead of a published image, build one for the platform Azure Functions runs on, in a checkout of
+[the backend project](https://github.com/the-backend-project/backend), such as of a commit no release has:
+
+```shell
+docker build --platform linux/amd64 -f modules/apps/hello-world/api/Dockerfile -t hello-world-api .
+```
+
+and set `image` to it, with `pulumi config set image hello-world-api`. On an arm64 machine, such as a Mac with Apple
+Silicon, the build is emulated, and the native image takes long to build: around 50 minutes with QEMU emulation, even
+with `--build-arg NATIVE_IMAGE_OPTS=-Ob`, which builds a less optimized image faster. Emulating with Rosetta instead,
+if your Docker supports it, e.g. in the virtual machine settings of Docker Desktop or Rancher Desktop, should be
+considerably faster. Building on an amd64 machine avoids emulation altogether. A new image built with the same tag is
+deployed by running `pulumi up` again.
 
 ## Deploying the identity provider
 
 The [identity provider](https://the-backend-project.github.io/backend/identity-provider/) is deployed the same way, with its issuer set to the URL of
-the function app, and its signing keys and bootstrap client kept as secrets in the stack configuration. Build its image,
-in a checkout of the backend project:
+the function app, and its signing keys and bootstrap client kept as secrets in the stack configuration. A release
+publishes its image as `ghcr.io/the-backend-project/identity-provider-api`, which is pinned by digest as above. With the
+Pulumi program built as above, in a checkout of this repository:
 
 ```shell
-docker build --platform linux/amd64 -f modules/apps/identity-provider/api/Dockerfile -t identity-provider-api .
-```
-
-Then, with the Pulumi program built as above, in a checkout of this repository:
-
-```shell
+image=ghcr.io/the-backend-project/identity-provider-api@sha256:<digest>
 pulumi stack init identity-provider
 pulumi config set azure-native:location swedencentral
-pulumi config set image identity-provider-api
+pulumi config set image "$image"
 pulumi config set --path 'urlEnvironment[0]' ISSUER
-docker run --rm --platform linux/amd64 identity-provider-api generate-key | tr -d '\n' \
+docker run --rm --platform linux/amd64 "$image" generate-key | tr -d '\n' \
   | pulumi config set --secret --path secretEnvironment.SIGNING_KEYS
 pulumi config set --secret --path secretEnvironment.BOOTSTRAP_CLIENT_ID admin
 openssl rand -hex 32 | tr -d '\n' | pulumi config set --secret --path secretEnvironment.BOOTSTRAP_CLIENT_SECRET
@@ -176,13 +258,17 @@ has no file for `CLIENTS_FILE`. The bootstrap client id is not secret, but is in
 `secretEnvironment` along with its secret, as the identity provider requires both or none, also when it migrates. To rotate the signing keys, set `SIGNING_KEYS` again and
 run `pulumi up`, which restarts the identity provider with the new keys.
 
+To build the image yourself instead, as for [the demo](#building-the-image-yourself), in a checkout of the backend
+project, set `image` to `identity-provider-api` above:
+
+```shell
+docker build --platform linux/amd64 -f modules/apps/identity-provider/api/Dockerfile -t identity-provider-api .
+```
+
 ## Deploying another application
 
-Another application is deployed the same way, as long as it follows the conventions of the apps, which the backend
-project describes in [Deploying the applications](https://the-backend-project.github.io/backend/deployment/): a container image for `linux/amd64`
-serving HTTP on `$PORT`, the `DATABASE_*` environment variables it reads, a migrate admin process which needs no more
-rights than creating schemas and tables, run with the arguments in `migrateArgs`, and its events written to stdout with
-`JsonLinesListener`, which is what the alerts count.
+Another application is deployed the same way, as long as it does what is described in
+[What an application has to do](#what-an-application-has-to-do).
 
 Other environment variables are set with `environment`, secret ones with `secretEnvironment`, and those which are to
 hold the URL of the application with `urlEnvironment`. Use one stack per application and environment, and pick a
@@ -199,8 +285,8 @@ pulumi config set database false
 ```
 
 The stack then has none of the resources marked † in [What is deployed](#what-is-deployed): no database server,
-database, firewall rules, user-assigned managed identities, container registry or migrate admin process. The function
-app has its system-assigned identity only and no `DATABASE_*` app settings, the package is deployed without a
+database, firewall rules, managed identity of the migrate admin process, container registry or migrate admin process.
+The function app has no `DATABASE_*` app settings, the package is deployed without a
 migration, and the stack has no outputs `databaseServer` and `databaseName`. The settings of the database, from
 `migrateArgs` to `databaseUseFreeLimit` and `deployerIp` in [Configuration](#configuration), are ignored. Without the
 registry, an application which isn't used costs nothing, but for the storage and logs it keeps.
@@ -260,6 +346,83 @@ pulumi up
 
 The stack which created the namespace must be destroyed last, as destroying it deletes the namespace and its records.
 
+## Secrets
+
+The values of `secretEnvironment`, and the connection strings of [Event Hubs](#kafka-on-event-hubs), are encrypted in
+the stack configuration and state by Pulumi, and kept in a Key Vault of the application, the stack output
+`keyVaultName`. Each is a secret of the vault, named after its variable with hyphens for underscores, as in
+`SIGNING-KEYS` for `SIGNING_KEYS`, and the app setting of the variable is a reference to that version of it:
+
+```
+@Microsoft.KeyVault(SecretUri=https://<vault>.vault.azure.net/secrets/SIGNING-KEYS/<version>)
+```
+
+So the function app's configuration shows where the secrets are, not their values. The application's user-assigned
+identity has the role Key Vault Secrets User on the vault, granted before the function app is created, and the
+function app resolves the references with it, as its `keyVaultReferenceIdentity`. The vault authorizes with Azure
+RBAC, and the deploying principal writes the secrets through Azure Resource Manager, which its rights on the resource
+group allow, so it needs no role on the vault. A new value is a new version of the secret, and so a new reference,
+which restarts the function app with it.
+
+The migrate admin process is given no secrets, as before.
+
+The [status of the references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references#troubleshoot-key-vault-references)
+shows whether they resolved:
+
+```shell
+az webapp config appsettings list --resource-group "$(pulumi stack output resourceGroupName)" \
+  --name "$(pulumi stack output functionAppName)" --query "[?name=='SIGNING_KEYS']"
+```
+
+## Deploying from GitHub Actions
+
+A workflow can deploy a stack without passwords: it logs in to Azure with
+[OpenID Connect](https://docs.github.com/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-azure)
+as a service principal, keeps Pulumi's state in Azure Blob Storage, and encrypts the secrets of the stack
+configuration with a key in Key Vault, so that the configuration, secrets included, can be committed. The reusable
+workflow `deploy-azure.yml` of [the-backend-project/agents](https://github.com/the-backend-project/agents) does this.
+
+`bin/bootstrap-github.sh` sets it up for a repository and a GitHub environment, once, logged in with `az login` as an
+Owner of the subscription and with `gh` as an admin of the repository:
+
+```shell
+bin/bootstrap-github.sh the-backend-project/ncpeh-demo azure swedencentral
+```
+
+It creates, in a resource group `deploy-<repository>-<environment>`:
+
+- a storage account with a container `pulumi-state` for Pulumi's state, with shared keys turned off, which Pulumi
+  reads with the login of the Azure CLI,
+- a Key Vault with an RSA key `pulumi`, Pulumi's [secrets provider](https://www.pulumi.com/docs/iac/concepts/secrets/#available-encryption-providers),
+
+and, in Microsoft Entra ID, an app registration with a service principal and a federated credential for the
+environment of the repository, `repo:<owner>/<repository>:environment:<environment>`. The service principal has
+Contributor and Role Based Access Control Administrator on the subscription, as the deployment creates resource groups
+and role assignments, Storage Blob Data Contributor on the state, and Key Vault Crypto User on the key. The one who runs
+the script gets Storage Blob Data Contributor and Key Vault Crypto Officer, to use the same state and key from their
+own machine.
+
+Last, it creates the environment in the repository, where its protection rules, such as required reviewers, can be
+set, and sets its variables:
+
+| Variable | Value |
+|---|---|
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | The service principal, its tenant and the subscription, for `azure/login` |
+| `PULUMI_BACKEND_URL` | `azblob://pulumi-state?storage_account=<account>` |
+| `PULUMI_SECRETS_PROVIDER` | `azurekeyvault://<vault>.vault.azure.net/keys/pulumi` |
+
+Running it again adds only what is missing. The service principal deploying a stack becomes the Entra administrator of
+its database servers, see [The server administrator](#the-server-administrator): deploy a stack either from the workflow
+or from a machine, not both, or the administrator changes with each.
+
+To work with the same stacks from a machine, log in to the backend with the Azure CLI's login:
+
+```shell
+az login
+pulumi login 'azblob://pulumi-state?storage_account=<account>'
+pulumi stack init <stack> --secrets-provider 'azurekeyvault://<vault>.vault.azure.net/keys/pulumi'
+```
+
 ## Using the component
 
 A Pulumi program of your own can use the `FunctionsApp` component directly, for example to deploy several applications
@@ -305,7 +468,8 @@ reads the settings from the stack configuration.
 Unlike the stack configuration, the component gives an application no database unless the builder of
 `FunctionsAppArgs` is given one, `database(database())` for the defaults (see
 [An application without a database](#an-application-without-a-database)). The component's `databaseServer()` and
-`databaseName()` are empty without a database.
+`databaseName()` are empty without a database. `keyVaultName()` and `keyVaultUri()` are the vault of the secrets, see
+[Secrets](#secrets).
 
 ```java
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
@@ -457,12 +621,12 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 
 | Key | Default | Description |
 |---|---|---|
-| `image` | | Local container image of the application, built for `linux/amd64` |
+| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
 | `database` | `true` | Whether the application has a database. With `false`, the settings of the database, from `migrateArgs` to `databaseUseFreeLimit`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
 | `environment` | `{}` | Additional environment variables for the application and the migrate admin process |
-| `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and are app settings of the function app. |
+| `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and kept in a Key Vault, which the app settings refer to. See [Secrets](#secrets). |
 | `urlEnvironment` | `[]` | Environment variables for the application and the migrate admin process set to the URL of the application, `https://` and its host name without a trailing slash |
 | `databaseRole` | `App` | Role given access to the schema by the migrate admin process, and to the application's user |
 | `databaseSchema` | | Schema holding the state machine's tables. Defaults to the application's default. |
@@ -507,7 +671,8 @@ az monitor app-insights query \
   `az container logs --resource-group "$(pulumi stack output resourceGroupName)" --name <container group>`, where
   `az container list --resource-group "$(pulumi stack output resourceGroupName)" --output table` lists the container
   group.
-- The events of the application are among its lines, as JSON. See [finding the events](https://the-backend-project.github.io/backend/monitoring/#finding-the-events).
+- The events of the application are among its lines, as JSON (see [The lines for monitoring](#the-lines-for-monitoring)).
+  For the apps of the backend project, see [finding the events](https://the-backend-project.github.io/backend/monitoring/#finding-the-events).
   Every line is collected, as the deployment excludes traces from the sampling of the Functions host.
 
 ## Limitations
@@ -522,8 +687,9 @@ az monitor app-insights query \
   requests after a pause may therefore fail. Set `databaseAutoPauseDelay` to `-1` to keep the database running.
 - **The database administrator is a single principal.** The server's Entra administrator is whoever deploys. To let
   others administer the database, a group would be the administrator instead, but that is not configurable.
-- **Secrets are app settings.** The values of `secretEnvironment` are app settings of the function app, readable by
-  anyone allowed to read its configuration. Key Vault references would keep them in a key vault instead.
+- **A secret removed is kept for 7 days.** Removing a variable from `secretEnvironment` deletes its secret, which Key
+  Vault keeps as deleted for 7 days. Adding it again within that time fails, as the name is taken, unless the deleted
+  secret is purged first with `az keyvault secret purge`.
 - **The URL is that of the function app.** The function app is named by the deployment, with a random suffix, so that
   its URL is known when its settings are. Custom domains are not set up, and `urlEnvironment` does not follow them.
 - **The database is public.** It is reachable from all of Azure and from the deploying machine, protected by its
@@ -541,7 +707,7 @@ az monitor app-insights query \
   throughput unit, see [the pricing of Event Hubs](https://azure.microsoft.com/pricing/details/event-hubs/). The Basic
   tier, which is cheaper, has no Kafka endpoint.
 - **Event Hubs is accessed with a connection string.** Applications and the Kafka triggers authenticate with the key of
-  an authorization rule, which is an app setting, rather than with the managed identity as the database does. The Kafka
+  an authorization rule, which is kept in the Key Vault, rather than with the managed identity as the database does. The Kafka
   trigger of the Functions host takes OAuth tokens only from an OIDC token endpoint with a client id and secret, not
   from a managed identity, and Kafka's own clients would need a login callback handler for managed identity tokens,
   which the apps don't have yet
@@ -562,24 +728,30 @@ az monitor app-insights query \
 mvn verify
 ```
 
-builds the program and runs the tests, which need the token for GitHub Packages described in
-[Requirements](#requirements). They check the deployment against the conventions of the apps, of the release of the
-backend libraries in `backend.version` of the pom:
+builds the program and runs the tests. They check the deployment against
+[What an application has to do](#what-an-application-has-to-do), and nothing else:
 
-- `EventAlertLinesTest` checks that the query of the alerts selects and reads the lines that `JsonLinesListener` of
-  that release's `core` writes.
-- `HelloWorldTest` deploys the hello world demo of that release locally, the way the deployment to Azure does: it runs
-  the image's migrate admin process, logged in as a user which may only create schemas and tables, builds the function
-  package from the image and runs it with its launcher on the port the Functions host would give it. It is skipped
-  unless run by `bin/test-hello-world.sh`, which builds the demo's image from the release's tag, starts SQL Server with
-  the demo's database on port 11435, and runs `mvn verify` with it. The package runs on the machine itself, which must
-  be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
+- `EventAlertLinesTest` checks that the query of the alerts selects and reads the example lines in
+  [`event-lines.jsonl`](src/test/resources/event-lines.jsonl), which are written to the format of
+  [The lines for monitoring](#the-lines-for-monitoring).
+- `TestApplicationTest` deploys the test application in [`src/test/app`](src/test/app) locally, the way the deployment
+  to Azure does: it runs the image's migrate admin process, logged in as a user which may only create schemas and
+  tables, builds the function package from the image and runs it with its launcher on the port the Functions host would
+  give it. It checks that the application answers with what the migrate admin process wrote to the database, and writes
+  a line for monitoring. The test application is a native image linked with glibc, built with GraalVM from Java with
+  the JDK's HTTP server and the SQL Server driver of the pom.
 
-The tests log in to the database with passwords, where Azure uses managed identities, and don't deploy to Azure.
-After a change to what is deployed, deploy the hello world demo and the identity provider as described above, and check
+  The test is skipped unless run by `bin/test-application.sh`, which builds the test application's image, starts SQL
+  Server with its database on port 11435, and runs `mvn verify` with it. With `TEST_IMAGE` set to the image of another
+  application, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, the script tests that instead, and
+  the test pulls it as a deployment does: its migrate admin process gets the test application's database, and its
+  endpoint `/` is expected to answer 200, with no check of what it answers or writes. The package runs on the machine
+  itself, which must be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
+
+The tests log in to the database with passwords, where Azure uses managed identities, and don't deploy to Azure. The
+test application can't log in with a managed identity, so it isn't deployed to Azure. After a change to what is
+deployed, deploy the hello world demo and the identity provider of the backend project as described above, and check
 that they answer.
-
-Raise `backend.version` after a release of the backend libraries, to test against its conventions.
 
 ### Dependency checksums
 

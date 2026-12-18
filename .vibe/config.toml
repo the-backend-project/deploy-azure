@@ -24,7 +24,7 @@ allowlist = [
   "git remote -v",
   "git fetch",
   "mvn",
-  "bin/test-hello-world.sh",
+  "bin/test-application.sh",
   "gh issue view",
   "gh issue list",
   "gh pr view",
