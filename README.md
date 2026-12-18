@@ -11,7 +11,7 @@ Any application can be deployed that does what is described in
 variables it reads, a migrate admin process, and the lines it writes for monitoring. The
 [apps](https://the-backend-project.github.io/backend/apps/) of [the backend project](https://github.com/the-backend-project/backend)
 do, such as its hello world demo and identity provider. The tests of this repository deploy a test application which
-does exactly that and no more (see [Building and testing](#building-and-testing)).
+does that for an application without a database, and no more (see [Building and testing](#building-and-testing)).
 
 ## What is deployed
 
@@ -62,7 +62,7 @@ linked with, and a launcher script which passes the port the Functions host choo
 ## What an application has to do
 
 This is what the deployment relies on an application to do, and all it relies on. The test application in
-[`src/test/app`](src/test/app) does exactly this, and the tests deploy it (see
+[`src/test/app`](src/test/app) does this for an application without a database, and the tests deploy it (see
 [Building and testing](#building-and-testing)).
 
 ### The image
@@ -735,23 +735,21 @@ builds the program and runs the tests. They check the deployment against
   [`event-lines.jsonl`](src/test/resources/event-lines.jsonl), which are written to the format of
   [The lines for monitoring](#the-lines-for-monitoring).
 - `TestApplicationTest` deploys the test application in [`src/test/app`](src/test/app) locally, the way the deployment
-  to Azure does: it runs the image's migrate admin process, logged in as a user which may only create schemas and
-  tables, builds the function package from the image and runs it with its launcher on the port the Functions host would
-  give it. It checks that the application answers with what the migrate admin process wrote to the database, and writes
-  a line for monitoring. The test application is a native image linked with glibc, built with GraalVM from Java with
-  the JDK's HTTP server and the SQL Server driver of the pom.
+  to Azure does: it builds the function package from the image and runs it with its launcher on the port the Functions
+  host would give it. It checks that the application answers, and writes a line for monitoring. The test application is
+  a native image linked with glibc, built with GraalVM from Java with the JDK's HTTP server.
 
-  The test is skipped unless run by `bin/test-application.sh`, which builds the test application's image, starts SQL
-  Server with its database on port 11435, and runs `mvn verify` with it. With `TEST_IMAGE` set to the image of another
-  application, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, the script tests that instead, and
-  the test pulls it as a deployment does: its migrate admin process gets the test application's database, and its
-  endpoint `/` is expected to answer 200, with no check of what it answers or writes. The package runs on the machine
-  itself, which must be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
+  The test is skipped unless run by `bin/test-application.sh`, which builds the test application's image and runs
+  `mvn verify` with it. With `TEST_IMAGE` set to the image of another application, the script tests that instead, and
+  the test pulls it as a deployment does: it gets no database, so it must serve without one, and its endpoint `/` is
+  expected to answer 200, with no check of what it answers or writes. The package runs on the machine itself, which
+  must be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
 
-The tests log in to the database with passwords, where Azure uses managed identities, and don't deploy to Azure. The
-test application can't log in with a managed identity, so it isn't deployed to Azure. After a change to what is
-deployed, deploy the hello world demo and the identity provider of the backend project as described above, and check
-that they answer.
+The tests have no database and don't deploy to Azure, so they don't run a migrate admin process: a local database would
+be logged in to with passwords, where Azure uses managed identities, and provisioned unlike
+[`ProvisionDatabase`](src/main/java/com/github/thxmasj/backend/deploy/ProvisionDatabase.java) does it. After a change
+to what is deployed, or to the database or the migrate admin process, deploy the hello world demo and the identity
+provider of the backend project as described above, and check that they answer.
 
 ### Dependency checksums
 

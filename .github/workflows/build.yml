@@ -11,12 +11,12 @@ permissions:
 
 jobs:
   # The tests, with TestApplicationTest deploying the test application of this repository locally, the way the
-  # deployment to Azure does: bin/test-application.sh builds its image, starts SQL Server with its database and runs
-  # mvn verify. The runner is linux/amd64, as Azure Functions is, so the function package runs on it.
+  # deployment to Azure does, without a database: bin/test-application.sh builds its image and runs mvn verify. The
+  # runner is linux/amd64, as Azure Functions is, so the function package runs on it.
   build:
     runs-on: ubuntu-latest
-    # Fails a hanging build, e.g. a database that doesn't start, rather than waiting for GitHub's limit of 6 hours. The
-    # native image of the test application takes about a minute to build.
+    # Fails a hanging build, e.g. an application that doesn't answer, rather than waiting for GitHub's limit of 6 hours.
+    # The native image of the test application takes about a minute to build.
     timeout-minutes: 30
     steps:
       - name: Checkout

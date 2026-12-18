@@ -8,14 +8,15 @@ particular:
 - Target Java 25, and don't use language features or APIs newer than Java 25. Unlike the backend libraries, this isn't
   a JPMS module, as Pulumi and its providers aren't.
 - Run `mvn verify` before opening a pull request. It needs no token: the build depends on nothing from GitHub Packages.
-- After a change to what is deployed, or to `ContainerImage`, `FunctionPackage` or the migrate admin process, run
-  `bin/test-application.sh`, which deploys the test application in `src/test/app` locally. It needs a `linux/amd64`
-  machine with Docker; where there is none, as on arm64, CI runs it, so check the build of the pull request.
+- After a change to what is deployed, or to `ContainerImage` or `FunctionPackage`, run `bin/test-application.sh`,
+  which deploys the test application in `src/test/app` locally, without a database. It needs a `linux/amd64` machine
+  with Docker; where there is none, as on arm64, CI runs it, so check the build of the pull request. The database and
+  the migrate admin process are only tested by deploying to Azure (see "Building and testing" in the README).
 - The deployment relies on what the README requires of an application, in
-  [What an application has to do](README.md#what-an-application-has-to-do), and the test application does exactly
-  that. Don't rely on more of an application than that section describes. A change that needs more changes the
-  requirements: describe it there and in the test application, and open an issue in the backend project, whose apps
-  follow them.
+  [What an application has to do](README.md#what-an-application-has-to-do), and the test application does that for
+  an application without a database. Don't rely on more of an application than that section describes. A change that
+  needs more changes the requirements: describe it there and in the test application, and open an issue in the backend
+  project, whose apps follow them.
 - After adding or upgrading a dependency or plugin, record the checksums and sort `.mvn/checksums/checksums.sha256`
   with `LC_ALL=C sort`, as the backend project does (see the README).
 - Keep the README in line with the change.
