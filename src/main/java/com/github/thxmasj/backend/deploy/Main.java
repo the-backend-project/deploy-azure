@@ -92,10 +92,21 @@ public final class Main {
     config.getInteger("databaseMaxCapacity").ifPresent(args::maxCapacity);
     config.getInteger("databaseAutoPauseDelay").ifPresent(args::autoPauseDelay);
     config.getBoolean("databaseUseFreeLimit").ifPresent(args::useFreeLimit);
+    config.get("databaseFreeLimitExhaustionBehavior").map(Main::freeLimitExhaustionBehavior)
+        .ifPresent(args::freeLimitExhaustionBehavior);
     config.getInteger("databaseMaxSize").ifPresent(args::maxSize);
     Output<String> databaseId = new SqlDatabase(name + "-db", args.build(), ComponentResourceOptions.Empty).databaseId();
     ctx.export("databaseId", databaseId);
     return databaseId;
+  }
+
+  private static SqlDatabaseArgs.FreeLimitExhaustionBehavior freeLimitExhaustionBehavior(String value) {
+    return switch (value) {
+      case "AutoPause" -> SqlDatabaseArgs.FreeLimitExhaustionBehavior.AUTO_PAUSE;
+      case "BillOverUsage" -> SqlDatabaseArgs.FreeLimitExhaustionBehavior.BILL_OVER_USAGE;
+      default -> throw new IllegalArgumentException(
+          "databaseFreeLimitExhaustionBehavior must be AutoPause or BillOverUsage, not " + value);
+    };
   }
 
   /// The container registry `containerRegistryId` of another stack, or else one which this stack creates and exports

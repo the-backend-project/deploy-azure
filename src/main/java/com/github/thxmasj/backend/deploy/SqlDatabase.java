@@ -75,13 +75,18 @@ public final class SqlDatabase extends ComponentResource {
             .capacity(args.maxCapacity())
             .build())
         .minCapacity(args.minCapacity())
-        .autoPauseDelay(args.autoPauseDelay())
         .collation(args.collation())
         .requestedBackupStorageRedundancy("Local");
+    // Azure refuses a delay other than its default for a free database, which SqlDatabaseArgs leaves at 0
+    if (args.autoPauseDelay() != 0)
+      databaseArgs.autoPauseDelay(args.autoPauseDelay());
     if (args.maxSize() > 0)
       databaseArgs.maxSizeBytes(args.maxSize() * GB);
     if (args.useFreeLimit())
-      databaseArgs.useFreeLimit(true).freeLimitExhaustionBehavior(FreeLimitExhaustionBehavior.AutoPause);
+      databaseArgs.useFreeLimit(true).freeLimitExhaustionBehavior(switch (args.freeLimitExhaustionBehavior()) {
+        case AUTO_PAUSE -> FreeLimitExhaustionBehavior.AutoPause;
+        case BILL_OVER_USAGE -> FreeLimitExhaustionBehavior.BillOverUsage;
+      });
     var database = new Database(name, databaseArgs.build(), child);
     // The start and end address 0.0.0.0 allows connections from Azure services, like the function apps
     var allowAzure = new FirewallRule(name + "-azure", FirewallRuleArgs.builder()

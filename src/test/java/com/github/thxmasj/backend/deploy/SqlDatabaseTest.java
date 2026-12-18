@@ -1,5 +1,7 @@
 package com.github.thxmasj.backend.deploy;
 
+import static com.github.thxmasj.backend.deploy.SqlDatabaseArgs.FreeLimitExhaustionBehavior.AUTO_PAUSE;
+import static com.github.thxmasj.backend.deploy.SqlDatabaseArgs.FreeLimitExhaustionBehavior.BILL_OVER_USAGE;
 import static com.github.thxmasj.backend.deploy.SqlDatabaseArgs.sqlDatabaseArgs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -11,7 +13,7 @@ public class SqlDatabaseTest {
   @Test
   void theDefaultsAreThoseOfTheStackConfiguration() {
     assertThat(sqlDatabaseArgs().build())
-        .isEqualTo(new SqlDatabaseArgs("Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 60, false, 0, null));
+        .isEqualTo(new SqlDatabaseArgs("Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 0, false, AUTO_PAUSE, 0, null));
   }
 
   @Test
@@ -21,6 +23,22 @@ public class SqlDatabaseTest {
     assertThatThrownBy(() -> sqlDatabaseArgs().minCapacity(2).maxCapacity(1).build())
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> sqlDatabaseArgs().maxSize(-1).build())
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void aFreeDatabaseTakesAzuresAutoPauseDelayOnly() {
+    assertThat(sqlDatabaseArgs().useFreeLimit(true).freeLimitExhaustionBehavior(BILL_OVER_USAGE).build().autoPauseDelay())
+        .isZero();
+    assertThatThrownBy(() -> sqlDatabaseArgs().useFreeLimit(true).autoPauseDelay(60).build())
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> sqlDatabaseArgs().useFreeLimit(true).autoPauseDelay(-1).build())
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void theFreeLimitExhaustionBehaviorIsThatOfAFreeDatabaseOnly() {
+    assertThatThrownBy(() -> sqlDatabaseArgs().freeLimitExhaustionBehavior(BILL_OVER_USAGE).build())
         .isInstanceOf(IllegalArgumentException.class);
   }
 
