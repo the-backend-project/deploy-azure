@@ -24,17 +24,31 @@ final class DiagramModel {
   /// @param environment its environment variables but the secret ones, which may hold the URLs of other applications
   /// @param databaseId the resource id of its database, if it has one, which its migrate admin process migrates in a
   ///     function app of its own
+  /// @param virtualNetworkId the resource id of the virtual network its function apps are integrated with, if they are
   record App(
       String name,
       String image,
       String group,
       String hostName,
       Map<String, String> environment,
-      Optional<String> databaseId
+      Optional<String> databaseId,
+      Optional<String> virtualNetworkId
   ) {}
 
   /// A [SqlDatabase]
-  record Database(String name, String group, String server, String database, String databaseId) {}
+  ///
+  /// @param virtualNetworkId the resource id of the virtual network the server has a private endpoint in, if it has
+  record Database(
+      String name,
+      String group,
+      String server,
+      String database,
+      String databaseId,
+      Optional<String> virtualNetworkId
+  ) {}
+
+  /// A [VirtualNetwork]
+  record Network(String name, String group, String network, String virtualNetworkId) {}
 
   /// An [EventHubs] namespace
   record EventHubs(String name, String group, String namespace, List<String> eventHubs, String namespaceId) {}

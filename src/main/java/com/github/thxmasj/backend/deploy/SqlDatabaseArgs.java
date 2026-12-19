@@ -1,5 +1,6 @@
 package com.github.thxmasj.backend.deploy;
 
+import com.pulumi.core.Output;
 import java.util.Objects;
 
 /// The settings of a [SqlDatabase]. Build them with [#sqlDatabaseArgs()], which has a default for every setting. The
@@ -18,6 +19,9 @@ import java.util.Objects;
 /// @param administrator the Microsoft Entra administrator of the database server, which must be the principal the
 ///     Azure CLI and Pulumi are logged in as when deploying the applications, as they provision the database with its
 ///     access token, or `null` for [DatabaseAdministrator#azureCli()]
+/// @param virtualNetworkId the resource id of the virtual network the server is reached in, at a private endpoint, see
+///     [VirtualNetwork#virtualNetworkId()], or `null` for a server reached from all of Azure. The firewall then lets
+///     through the deploying machines only, see [SqlDatabase].
 public record SqlDatabaseArgs(
     String collation,
     double minCapacity,
@@ -26,7 +30,8 @@ public record SqlDatabaseArgs(
     boolean useFreeLimit,
     FreeLimitExhaustionBehavior freeLimitExhaustionBehavior,
     int maxSize,
-    DatabaseAdministrator administrator
+    DatabaseAdministrator administrator,
+    Output<String> virtualNetworkId
 ) {
 
   public SqlDatabaseArgs {
@@ -77,6 +82,7 @@ public record SqlDatabaseArgs(
     private FreeLimitExhaustionBehavior freeLimitExhaustionBehavior = FreeLimitExhaustionBehavior.AUTO_PAUSE;
     private int maxSize;
     private DatabaseAdministrator administrator;
+    private Output<String> virtualNetworkId;
 
     private Builder() {}
 
@@ -128,9 +134,15 @@ public record SqlDatabaseArgs(
       return this;
     }
 
+    /// Default none: the server is reached from all of Azure, see [SqlDatabaseArgs#virtualNetworkId()]
+    public Builder virtualNetworkId(Output<String> virtualNetworkId) {
+      this.virtualNetworkId = virtualNetworkId;
+      return this;
+    }
+
     public SqlDatabaseArgs build() {
       return new SqlDatabaseArgs(collation, minCapacity, maxCapacity, autoPauseDelay, useFreeLimit,
-          freeLimitExhaustionBehavior, maxSize, administrator);
+          freeLimitExhaustionBehavior, maxSize, administrator, virtualNetworkId);
     }
 
   }

@@ -177,6 +177,111 @@ public class DeploymentDiagramTest {
     );
   }
 
+  /// Two applications in a virtual network, whose database has a private endpoint in it, and one outside it, sharing
+  /// the database
+  private static void networkProgram(Context ctx) {
+    var network = new VirtualNetwork("shop-network", ComponentResourceOptions.Empty);
+    var db = new SqlDatabase("shop-db", sqlDatabaseArgs().virtualNetworkId(network.virtualNetworkId()).build(),
+        ComponentResourceOptions.Empty);
+    new FunctionsApp("shop-api", functionsAppArgs("shop-api")
+        .database(database("shop", "Shop", db.databaseId()).deployerIp("192.0.2.1"))
+        .virtualNetworkId(network.virtualNetworkId())
+        .build(), ComponentResourceOptions.Empty);
+    new FunctionsApp("stub", functionsAppArgs("stub")
+        .virtualNetworkId(network.virtualNetworkId())
+        .build(), ComponentResourceOptions.Empty);
+    new FunctionsApp("reports", functionsAppArgs("reports")
+        .database(database("reports", "Reports", db.databaseId()).deployerIp("192.0.2.1"))
+        .build(), ComponentResourceOptions.Empty);
+  }
+
+  @Test
+  void theVirtualNetworkHasItsSubnetsAndThePrivateEndpointOfTheServer() {
+    String plantUml = DeploymentDiagram.of(DeploymentDiagramTest::networkProgram)
+        .configuration("shop", "dev", Map.of())
+        .plantUml();
+
+    assertThat(plantUml)
+        .contains("""
+              rectangle "resource group" <<group>> as shop_network_group {
+                node "<img:azure/Virtual-Networks.svg{scale=2}>\\n**shop-network**\\n10.0.0.0/16" <<virtual network>> as shop_network {
+                  rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as shop_network_functions
+                  rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nprivate-endpoints\\n10.0.4.0/24" <<subnet>> as shop_network_private_endpoints {
+                    node "<img:azure/Private-Endpoints.svg{scale=1.5}>\\nshop-db" <<private endpoint>> as shop_db_endpoint
+                  }
+                }
+              }
+            """)
+        .contains("""
+            note bottom of shop_db
+              Firewall: the deploying machine
+              Private endpoint in shop-network
+              Microsoft Entra authentication only
+            end note
+            """)
+        .contains("A function app integrated with a virtual network sends its outbound traffic");
+    // The application outside the network reaches the server at its public endpoint, which lets it through only if it
+    // is the deploying machine
+    assertThat(plantUml.lines().filter(l -> l.contains("->") || l.contains("..>")).toList()).containsExactly(
+        "shop_api -right-> shop_api_vault",
+        "stub -right-> stub_vault",
+        "reports -right-> reports_vault",
+        "shop_api --> shop_db_endpoint : TDS",
+        "shop_api_migrate --> shop_db_endpoint : TDS",
+        "reports --> shop_db : TDS",
+        "reports_migrate --> shop_db : TDS",
+        "shop_db_endpoint --> shop_db : Private Link",
+        "shop_api ..> shop_network_functions : outbound",
+        "shop_api_migrate ..> shop_network_functions : outbound",
+        "stub ..> shop_network_functions : outbound"
+    );
+  }
+
+  @Test
+  void theNetworkIsDrawnWithTheIcons(@TempDir Path directory) throws Exception {
+    Path svg = directory.resolve("deployment.svg");
+
+    DeploymentDiagram.of(DeploymentDiagramTest::networkProgram).configuration("shop", "dev", Map.of()).draw(svg);
+
+    assertThat(Files.readString(svg)).contains("shop-network", "private-endpoints").doesNotContain("Cannot");
+  }
+
+  @Test
+  void mainCreatesTheVirtualNetworkAndTheDatabaseInIt() {
+    String plantUml = DeploymentDiagram.of(Main::stack)
+        .configuration("tits-azure-functions", "hello-world", Map.of(
+            "tits-azure-functions:image", "hello-world-api",
+            "tits-azure-functions:database", "true",
+            "tits-azure-functions:databaseSchema", "hello_world",
+            "tits-azure-functions:databaseRole", "HelloWorld",
+            "tits-azure-functions:deployerIp", "192.0.2.1",
+            "tits-azure-functions:virtualNetwork", "true"))
+        .plantUml();
+
+    assertThat(plantUml.lines().filter(l -> l.contains("->") || l.contains("..>")).toList()).containsExactly(
+        "hello_world -right-> hello_world_vault",
+        "hello_world --> hello_world_db_endpoint : TDS",
+        "hello_world_migrate --> hello_world_db_endpoint : TDS",
+        "hello_world_db_endpoint --> hello_world_db : Private Link",
+        "hello_world ..> hello_world_network_functions : outbound",
+        "hello_world_migrate ..> hello_world_network_functions : outbound"
+    );
+  }
+
+  @Test
+  void mainTakesTheVirtualNetworkOfAnotherStack() {
+    String network = "/subscriptions/0000/resourceGroups/shared-network1234/providers/Microsoft.Network/virtualNetworks/shared-networkabcd";
+    String plantUml = DeploymentDiagram.of(Main::stack)
+        .configuration("tits-azure-functions", "stub", Map.of(
+            "tits-azure-functions:image", "stub",
+            "tits-azure-functions:virtualNetworkId", network))
+        .plantUml();
+
+    assertThat(plantUml)
+        .contains("rectangle \"resource group of another stack\" <<group>> as shared_networkabcd_group {")
+        .contains("stub ..> shared_networkabcd_functions : outbound");
+  }
+
   @Test
   void theArtifactIsNamedAfterTheRepositoryOfTheImage() {
     assertThat(DeploymentDiagram.artifact("hello-world-api")).isEqualTo("hello-world-api");

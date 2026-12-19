@@ -1,6 +1,12 @@
 package com.github.thxmasj.backend.deploy;
 
 import com.pulumi.azurenative.authorization.AuthorizationFunctions;
+import com.pulumi.azurenative.network.PrivateDnsZoneGroup;
+import com.pulumi.azurenative.network.PrivateDnsZoneGroupArgs;
+import com.pulumi.azurenative.network.PrivateEndpoint;
+import com.pulumi.azurenative.network.PrivateEndpointArgs;
+import com.pulumi.azurenative.network.inputs.PrivateDnsZoneConfigArgs;
+import com.pulumi.azurenative.network.inputs.PrivateLinkServiceConnectionArgs;
 import com.pulumi.azurenative.resources.ResourceGroup;
 import com.pulumi.azurenative.resources.ResourceGroupArgs;
 import com.pulumi.azurenative.sql.Database;
@@ -19,7 +25,9 @@ import com.pulumi.core.Output;
 import com.pulumi.resources.ComponentResource;
 import com.pulumi.resources.ComponentResourceOptions;
 import com.pulumi.resources.CustomResourceOptions;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,8 +36,14 @@ import java.util.regex.Pattern;
 /// own, so that the applications may be deployed and destroyed independently of it.
 ///
 /// The server allows Microsoft Entra authentication only. Its administrator is the principal the Azure CLI is logged in
-/// as, see [SqlDatabaseArgs#administrator()]. Its firewall lets through Azure services, such as the function apps; each
-/// application lets the machine deploying it through with a rule of its own.
+/// as, see [SqlDatabaseArgs#administrator()]. Each application lets the machine deploying it through the firewall with
+/// a rule of its own, as provisioning connects from there. The function apps reach the server
+///
+/// - through the firewall, which lets through Azure services, those of every Azure customer, or
+/// - in a virtual network given in [SqlDatabaseArgs#virtualNetworkId()], at a private endpoint of the server in its
+///   subnet of private endpoints, whose address the network's private DNS zone resolves the server's host name to. The
+///   firewall then lets through the deploying machines only, so only the function apps integrated with the network
+///   reach the server from Azure.
 public final class SqlDatabase extends ComponentResource {
 
   private static final Pattern DATABASE_ID = Pattern.compile(
@@ -91,18 +105,46 @@ public final class SqlDatabase extends ComponentResource {
         case BILL_OVER_USAGE -> FreeLimitExhaustionBehavior.BillOverUsage;
       });
     var database = new Database(name, databaseArgs.build(), child);
-    // The start and end address 0.0.0.0 allows connections from Azure services, like the function apps
-    var allowAzure = new FirewallRule(name + "-azure", FirewallRuleArgs.builder()
-        .resourceGroupName(group.name())
-        .serverName(server.name())
-        .startIpAddress("0.0.0.0")
-        .endIpAddress("0.0.0.0")
-        .build(), child);
+    // What the applications reach the database through, which they are given it once there is
+    Output<String> access;
+    if (args.virtualNetworkId() == null) {
+      // The start and end address 0.0.0.0 allows connections from Azure services, like the function apps
+      access = new FirewallRule(name + "-azure", FirewallRuleArgs.builder()
+          .resourceGroupName(group.name())
+          .serverName(server.name())
+          .startIpAddress("0.0.0.0")
+          .endIpAddress("0.0.0.0")
+          .build(), child).id();
+    } else {
+      var endpoint = new PrivateEndpoint(name, PrivateEndpointArgs.builder()
+          .resourceGroupName(group.name())
+          .subnet(com.pulumi.azurenative.network.inputs.SubnetArgs.builder()
+              .id(args.virtualNetworkId().applyValue(VirtualNetwork::privateEndpointsSubnetId))
+              .build())
+          .privateLinkServiceConnections(server.id().applyValue(id -> List.of(PrivateLinkServiceConnectionArgs.builder()
+              .name(name)
+              .privateLinkServiceId(id)
+              .groupIds("sqlServer")
+              .build())))
+          .build(), child);
+      // Registers the address of the endpoint in the network's private DNS zone, under the server's name
+      access = new PrivateDnsZoneGroup(name, PrivateDnsZoneGroupArgs.builder()
+          .resourceGroupName(group.name())
+          .privateEndpointName(endpoint.name())
+          .privateDnsZoneConfigs(args.virtualNetworkId().applyValue(id -> List.of(PrivateDnsZoneConfigArgs.builder()
+              .name("sql")
+              .privateDnsZoneId(VirtualNetwork.sqlDnsZoneId(id))
+              .build())))
+          .build(), child).id();
+    }
 
-    // Known once Azure services are let through, so that the applications given it can reach the database
-    this.databaseId = Output.tuple(database.id(), allowAzure.id()).applyValue(t -> t.t1);
-    this.diagram = Output.tuple(group.name(), server.name(), database.name(), databaseId).applyValue(t ->
-        new DiagramModel.Database(name, t.t1, t.t2, t.t3, t.t4));
+    // Known once the applications given it can reach the database
+    this.databaseId = Output.tuple(database.id(), access).applyValue(t -> t.t1);
+    Output<Optional<String>> virtualNetworkId = args.virtualNetworkId() == null
+        ? Output.of(Optional.empty())
+        : args.virtualNetworkId().applyValue(Optional::of);
+    this.diagram = Output.tuple(group.name(), server.name(), database.name(), databaseId, virtualNetworkId)
+        .applyValue(t -> new DiagramModel.Database(name, t.t1, t.t2, t.t3, t.t4, t.t5));
     registerOutputs(Map.of("databaseId", databaseId));
   }
 

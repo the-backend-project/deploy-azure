@@ -32,6 +32,8 @@ import java.util.Objects;
 /// @param alerts the alerts on the events the application writes for monitoring
 /// @param functions the functions besides the one proxying HTTP requests to the application
 /// @param workDirectory directory where the deployment package is built, or `null` for `target/azure/<name>`
+/// @param virtualNetworkId the resource id of the virtual network whose subnet of function apps the function app, and
+///     that of the migrate admin process, are integrated with, see [VirtualNetwork], or `null` for none
 public record FunctionsAppArgs(
     String image,
     Environment environment,
@@ -39,7 +41,8 @@ public record FunctionsAppArgs(
     Scale scale,
     Alerts alerts,
     Functions functions,
-    Path workDirectory
+    Path workDirectory,
+    Output<String> virtualNetworkId
 ) {
 
   public FunctionsAppArgs {
@@ -66,6 +69,7 @@ public record FunctionsAppArgs(
     private Alerts alerts = Alerts.alerts().build();
     private Functions functions = Functions.functions().build();
     private Path workDirectory;
+    private Output<String> virtualNetworkId;
 
     private Builder(String image) {
       this.image = image;
@@ -134,8 +138,16 @@ public record FunctionsAppArgs(
       return this;
     }
 
+    /// See [FunctionsAppArgs#virtualNetworkId()]. Default none: the function apps aren't integrated with a virtual
+    /// network.
+    public Builder virtualNetworkId(Output<String> virtualNetworkId) {
+      this.virtualNetworkId = virtualNetworkId;
+      return this;
+    }
+
     public FunctionsAppArgs build() {
-      return new FunctionsAppArgs(image, environment, database, scale, alerts, functions, workDirectory);
+      return new FunctionsAppArgs(image, environment, database, scale, alerts, functions, workDirectory,
+          virtualNetworkId);
     }
 
   }

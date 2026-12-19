@@ -53,6 +53,8 @@ public final class Main {
     Kafka kafka = kafka(ctx, config, name);
 
     var args = functionsAppArgs(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
+    Optional<Output<String>> virtualNetworkId = virtualNetworkId(ctx, config, name);
+    virtualNetworkId.ifPresent(args::virtualNetworkId);
 
     var environment = environment().secrets(merge(
         config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
@@ -68,7 +70,7 @@ public final class Main {
           new IllegalArgumentException("databaseSchema is required for an application with a database"));
       String role = optional(config, "databaseRole").orElseThrow(() ->
           new IllegalArgumentException("databaseRole is required for an application with a database"));
-      var database = database(schema, role, databaseId(ctx, config, name));
+      var database = database(schema, role, databaseId(ctx, config, name, virtualNetworkId));
       config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(database::migrateArgs);
       optional(config, "deployerIp").ifPresent(database::deployerIp);
       args.database(database);
@@ -97,12 +99,14 @@ public final class Main {
   }
 
   /// The database `databaseId` of another stack, or else one which this stack creates, in a server of its own, and
-  /// exports as `databaseId`
-  private static Output<String> databaseId(Context ctx, Config config, String name) {
+  /// exports as `databaseId`. A server created in a stack with a virtual network gets a private endpoint in it.
+  private static Output<String> databaseId(Context ctx, Config config, String name,
+      Optional<Output<String>> virtualNetworkId) {
     Optional<String> existing = optional(config, "databaseId");
     if (existing.isPresent())
       return Output.of(existing.get());
     var args = sqlDatabaseArgs();
+    virtualNetworkId.ifPresent(args::virtualNetworkId);
     config.get("databaseCollation").ifPresent(args::collation);
     config.getDouble("databaseMinCapacity").ifPresent(args::minCapacity);
     config.getInteger("databaseMaxCapacity").ifPresent(args::maxCapacity);
@@ -114,6 +118,25 @@ public final class Main {
     Output<String> databaseId = new SqlDatabase(name + "-db", args.build(), ComponentResourceOptions.Empty).databaseId();
     ctx.export("databaseId", databaseId);
     return databaseId;
+  }
+
+  /// The virtual network `virtualNetworkId` of another stack, or else one which this stack creates, with
+  /// `virtualNetwork`, and exports as `virtualNetworkId`, or none
+  private static Optional<Output<String>> virtualNetworkId(Context ctx, Config config, String name) {
+    Optional<String> existing = optional(config, "virtualNetworkId");
+    boolean create = config.getBoolean("virtualNetwork").orElse(false);
+    if (existing.isPresent()) {
+      if (create)
+        throw new IllegalArgumentException(
+            "Set either virtualNetwork, to create a virtual network, or virtualNetworkId, not both");
+      return Optional.of(Output.of(existing.get()));
+    }
+    if (!create)
+      return Optional.empty();
+    Output<String> virtualNetworkId =
+        new VirtualNetwork(name + "-network", ComponentResourceOptions.Empty).virtualNetworkId();
+    ctx.export("virtualNetworkId", virtualNetworkId);
+    return Optional.of(virtualNetworkId);
   }
 
   private static SqlDatabaseArgs.FreeLimitExhaustionBehavior freeLimitExhaustionBehavior(String value) {
