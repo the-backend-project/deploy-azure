@@ -45,10 +45,6 @@ config:
     type: string
     default: ""
     description: Resource id of the database of another stack, its output databaseId. Created by this stack by default.
-  containerRegistryId:
-    type: string
-    default: ""
-    description: Resource id of the container registry of another stack, its output containerRegistryId. Created by this stack by default.
   databaseCollation:
     type: string
     default: Norwegian_100_CS_AS_SC_UTF8

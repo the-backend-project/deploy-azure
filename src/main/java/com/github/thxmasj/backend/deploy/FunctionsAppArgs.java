@@ -11,12 +11,12 @@ import java.util.Objects;
 /// every setting but the image: an application has no database unless one is given with
 /// [Builder#database(Database.Builder)]. The builders of the groups, [Environment#environment()], [Scale#scale()],
 /// [Alerts#alerts()] and [Functions#functions()], have a default for every setting, and that of
-/// [Database#database(String, String, Output, Output)] for every setting but those it is given. The constructors of the records take every component, so they change when a setting is added, while the
+/// [Database#database(String, String, Output)] for every setting but those it is given. The constructors of the records take every component, so they change when a setting is added, while the
 /// builders don't. The methods starting the builders are named after what they build, to be imported statically:
 ///
 /// ```java
 /// functionsAppArgs("hello-world-api")
-///     .database(database("hello_world", "HelloWorld", sqlDatabase.databaseId(), registry.registryId()))
+///     .database(database("hello_world", "HelloWorld", sqlDatabase.databaseId()))
 ///     .alerts(alerts().emails(List.of("ops@example.com")))
 ///     .build();
 /// ```
@@ -212,25 +212,23 @@ public record FunctionsAppArgs(
   }
 
   /// The application's access to a database, which may be shared with other applications, and how it is provisioned
-  /// and migrated. The database and the container registry are created by [SqlDatabase] and [ContainerRegistry], in the
-  /// same program or in another stack, and given by their resource ids. The application gets users, a role and a schema
-  /// of its own in the database, and a repository of its own in the registry.
+  /// and migrated. The database is created by [SqlDatabase], in the same program or in another stack, and given by its
+  /// resource id. The application gets users, a role and a schema of its own in the database, and a function app of
+  /// its own which runs the migrate admin process.
   ///
   /// @param schema schema holding the state machine's tables, set as `DATABASE_SCHEMA`, which no other application
   ///     sharing the database uses. The deployment hands it to the migrate admin process if `dbo` owns it.
   /// @param role role given access to the schema by the migrate admin process, and to the application's user, set as
   ///     `DATABASE_ROLE` for the migrate admin process, which no other application sharing the database uses
   /// @param databaseId the resource id of the database, see [SqlDatabase#databaseId()]
-  /// @param registryId the resource id of the container registry which the image is pushed to for the migrate admin
-  ///     process, see [ContainerRegistry#registryId()]
   /// @param migrateArgs arguments to the image's entry point which run the migrate admin process
   /// @param deployerIp public IP address of the machine running the deployment, which is allowed through the database
-  ///     firewall to provision the database, or `null` to look it up
+  ///     firewall to provision the database, and through to the function app of the migrate admin process to run it,
+  ///     or `null` to look it up
   public record Database(
       String schema,
       String role,
       Output<String> databaseId,
-      Output<String> registryId,
       List<String> migrateArgs,
       String deployerIp
   ) {
@@ -243,7 +241,6 @@ public record FunctionsAppArgs(
       if (role.isBlank() || role.equalsIgnoreCase("public") || role.toLowerCase(Locale.ROOT).startsWith("db_"))
         throw new IllegalArgumentException("The role must be one of the application's own, not '" + role + "'");
       Objects.requireNonNull(databaseId, "databaseId");
-      Objects.requireNonNull(registryId, "registryId");
       migrateArgs = List.copyOf(migrateArgs);
     }
 
@@ -252,9 +249,8 @@ public record FunctionsAppArgs(
     /// @param schema schema holding the state machine's tables, see [#schema()]
     /// @param role role given access to the schema, see [#role()]
     /// @param databaseId the resource id of the database, see [#databaseId()]
-    /// @param registryId the resource id of the container registry, see [#registryId()]
-    public static Builder database(String schema, String role, Output<String> databaseId, Output<String> registryId) {
-      return new Builder(schema, role, databaseId, registryId);
+    public static Builder database(String schema, String role, Output<String> databaseId) {
+      return new Builder(schema, role, databaseId);
     }
 
     public static final class Builder {
@@ -262,15 +258,13 @@ public record FunctionsAppArgs(
       private final String schema;
       private final String role;
       private final Output<String> databaseId;
-      private final Output<String> registryId;
       private List<String> migrateArgs = List.of("migrate");
       private String deployerIp;
 
-      private Builder(String schema, String role, Output<String> databaseId, Output<String> registryId) {
+      private Builder(String schema, String role, Output<String> databaseId) {
         this.schema = schema;
         this.role = role;
         this.databaseId = databaseId;
-        this.registryId = registryId;
       }
 
       /// Default `migrate`, as in the apps
@@ -286,7 +280,7 @@ public record FunctionsAppArgs(
       }
 
       public Database build() {
-        return new Database(schema, role, databaseId, registryId, migrateArgs, deployerIp);
+        return new Database(schema, role, databaseId, migrateArgs, deployerIp);
       }
 
     }

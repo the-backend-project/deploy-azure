@@ -16,15 +16,13 @@ public class FunctionsAppArgsTest {
 
   private static final Output<String> DATABASE_ID = Output.of(
       "/subscriptions/s/resourceGroups/shared/providers/Microsoft.Sql/servers/shared-db/databases/shared-db");
-  private static final Output<String> REGISTRY_ID = Output.of(
-      "/subscriptions/s/resourceGroups/shared/providers/Microsoft.ContainerRegistry/registries/sharedregistry");
 
   private static FunctionsAppArgs.Database.Builder database(String schema) {
     return database(schema, "Demo");
   }
 
   private static FunctionsAppArgs.Database.Builder database(String schema, String role) {
-    return FunctionsAppArgs.Database.database(schema, role, DATABASE_ID, REGISTRY_ID);
+    return FunctionsAppArgs.Database.database(schema, role, DATABASE_ID);
   }
 
   @Test
@@ -36,7 +34,7 @@ public class FunctionsAppArgsTest {
     assertThat(args.environment().outputs()).isEmpty();
     assertThat(args.environment().urlVariables()).isEmpty();
     assertThat(args.database()).isEqualTo(new FunctionsAppArgs.Database(
-        "demo", "Demo", DATABASE_ID, REGISTRY_ID, List.of("migrate"), null));
+        "demo", "Demo", DATABASE_ID, List.of("migrate"), null));
     assertThat(args.scale()).isEqualTo(new FunctionsAppArgs.Scale(512, 10));
     assertThat(args.alerts()).isEqualTo(new FunctionsAppArgs.Alerts(List.of(), 15));
     assertThat(args.functions().definitions()).isEmpty();
