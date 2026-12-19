@@ -11,9 +11,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
-/// A container image in the local Docker engine. The application is distributed as an image, which is run as is for
-/// the migrate admin process, and whose file system is repackaged for Azure Functions. An image that isn't in the local
-/// Docker engine is pulled, such as one a release published to a registry.
+/// A container image in the local Docker engine. The application is distributed as an image, whose file system is
+/// repackaged for Azure Functions, for the application and for its migrate admin process. An image that isn't in the
+/// local Docker engine is pulled, such as one a release published to a registry.
 ///
 /// @param entrypoint the entry point of the image, which arguments given when running it are passed to
 /// @param cmd the arguments passed to the entry point when running the image without arguments

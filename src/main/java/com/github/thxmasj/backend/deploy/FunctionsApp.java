@@ -9,20 +9,6 @@ import com.pulumi.azurenative.authorization.AuthorizationFunctions;
 import com.pulumi.azurenative.authorization.RoleAssignment;
 import com.pulumi.azurenative.authorization.RoleAssignmentArgs;
 import com.pulumi.azurenative.authorization.enums.PrincipalType;
-import com.pulumi.azurenative.containerinstance.ContainerGroup;
-import com.pulumi.azurenative.containerinstance.ContainerGroupArgs;
-import com.pulumi.azurenative.containerinstance.enums.ContainerGroupRestartPolicy;
-import com.pulumi.azurenative.containerinstance.enums.OperatingSystemTypes;
-import com.pulumi.azurenative.containerinstance.enums.ResourceIdentityType;
-import com.pulumi.azurenative.containerinstance.inputs.ContainerArgs;
-import com.pulumi.azurenative.containerinstance.inputs.ContainerGroupIdentityArgs;
-import com.pulumi.azurenative.containerinstance.inputs.EnvironmentVariableArgs;
-import com.pulumi.azurenative.containerinstance.inputs.ImageRegistryCredentialArgs;
-import com.pulumi.azurenative.containerinstance.inputs.ResourceRequestsArgs;
-import com.pulumi.azurenative.containerinstance.inputs.ResourceRequirementsArgs;
-import com.pulumi.azurenative.containerregistry.ContainerregistryFunctions;
-import com.pulumi.azurenative.containerregistry.inputs.GetRegistryArgs;
-import com.pulumi.azurenative.containerregistry.outputs.GetRegistryResult;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentity;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentityArgs;
 import com.pulumi.azurenative.operationalinsights.Workspace;
@@ -48,6 +34,7 @@ import com.pulumi.azurenative.web.AppServicePlanArgs;
 import com.pulumi.azurenative.web.WebApp;
 import com.pulumi.azurenative.web.WebAppArgs;
 import com.pulumi.azurenative.web.enums.AuthenticationType;
+import com.pulumi.azurenative.web.enums.DefaultAction;
 import com.pulumi.azurenative.web.enums.FunctionsDeploymentStorageType;
 import com.pulumi.azurenative.web.enums.ManagedServiceIdentityType;
 import com.pulumi.azurenative.web.enums.RuntimeName;
@@ -57,12 +44,14 @@ import com.pulumi.azurenative.web.inputs.FunctionsDeploymentStorageArgs;
 import com.pulumi.azurenative.web.inputs.FunctionsDeploymentStorageAuthenticationArgs;
 import com.pulumi.azurenative.web.inputs.FunctionsRuntimeArgs;
 import com.pulumi.azurenative.web.inputs.FunctionsScaleAndConcurrencyArgs;
+import com.pulumi.azurenative.web.inputs.IpSecurityRestrictionArgs;
 import com.pulumi.azurenative.web.inputs.ManagedServiceIdentityArgs;
 import com.pulumi.azurenative.web.inputs.NameValuePairArgs;
 import com.pulumi.azurenative.web.inputs.SiteConfigArgs;
 import com.pulumi.azurenative.web.inputs.SkuDescriptionArgs;
 import com.pulumi.command.local.Command;
 import com.pulumi.command.local.CommandArgs;
+import com.pulumi.core.Either;
 import com.pulumi.core.Output;
 import com.pulumi.resources.ComponentResource;
 import com.pulumi.resources.ComponentResourceOptions;
@@ -78,6 +67,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -87,15 +77,15 @@ import java.util.stream.Stream;
 /// scales to zero, and so does the database after some time without connections.
 ///
 /// The application is a container image like those of the apps, see [FunctionsAppArgs#image()]. It is run as a custom
-/// handler, see [FunctionPackage]. The database, and the container registry for the migrate admin process, are not the
-/// application's own: they are created by [SqlDatabase] and [ContainerRegistry], and may be shared by several
-/// applications. Deploying an application with a database runs these steps, which need the Docker CLI and the Azure CLI
-/// on the deploying machine, and the first one access to the database:
+/// handler, see [FunctionPackage]. The database is not the application's own: it is created by [SqlDatabase], and may
+/// be shared by several applications. Deploying an application with a database runs these steps, which need the Docker
+/// CLI, the Azure CLI and `curl` on the deploying machine, and the first one access to the database:
 ///
 /// 1. [ProvisionDatabase] creates the database users of the application and of the migrate admin process, named after
 ///    the application, and the application's role.
-/// 2. The image is pushed to a repository of the application in the registry, and run in Azure Container Instances to
-///    run the migrate admin process. The deploying machine waits for it to exit.
+/// 2. The Azure CLI deploys the package of the migrate admin process to a function app of its own, see
+///    [FunctionPackage#buildMigration(java.nio.file.Path, List, java.nio.file.Path)], and the deploying machine calls
+///    its function, which runs the migrate admin process and answers when it has exited.
 /// 3. The Azure CLI deploys the package to the function app.
 ///
 /// Each step runs again when its inputs change, for example the image for the last two steps. Deploying an application
@@ -117,31 +107,54 @@ public class FunctionsApp extends ComponentResource {
 
   /// Storage Blob Data Owner, which the Functions host needs on its storage account
   private static final String STORAGE_BLOB_DATA_OWNER = "b7e6dc6d-f1e8-4753-8033-0f276bb0955b";
-  /// AcrPull, which the migrate admin process needs on the registry to pull the image
-  private static final String ACR_PULL = "7f951dda-4ed3-4680-a7ca-43fe172d538d";
   /// Gets an access token for Azure SQL for the principal the Azure CLI is logged in as
   private static final String DATABASE_ACCESS_TOKEN = "DATABASE_ACCESS_TOKEN=$(az account get-access-token"
       + " --resource https://database.windows.net/ --query accessToken --output tsv) && export DATABASE_ACCESS_TOKEN && ";
-  /// Waits for the migrate admin process in Azure Container Instances to exit, at most 20 minutes, prints what it wrote,
-  /// and fails unless it exited with 0
-  static final String AWAIT_MIGRATION = """
-      show() { az container show --resource-group "$RESOURCE_GROUP" --name "$CONTAINER_GROUP" --output tsv --query "containers[0].instanceView.currentState.$1"; }
-      for i in $(seq 240); do
-        state=$(show state) || exit 1
-        [ "$state" = Terminated ] && break
-        sleep 5
+  /// Calls the function of the migrate admin process with a function key of its function app, prints what the process
+  /// wrote, and fails unless it exited with 0. The function key is there once the host has started, and the function
+  /// once the host has found it, which may take minutes after the package is deployed, so both are waited for. The
+  /// call is repeated while the function isn't there, but not once it answered: a migration which ran isn't run again.
+  static final String RUN_MIGRATION = """
+      key=
+      for i in $(seq 30); do
+        key=$(az functionapp keys list --resource-group "$RESOURCE_GROUP" --name "$FUNCTION_APP" --query functionKeys.default --output tsv) && [ -n "$key" ] && break
+        key=
+        sleep 10
       done
-      az container logs --resource-group "$RESOURCE_GROUP" --name "$CONTAINER_GROUP"
-      if [ "$state" != Terminated ]; then
-        echo "The migrate admin process did not exit within 20 minutes, its state is $state" >&2
+      if [ -z "$key" ]; then
+        echo "The function app $FUNCTION_APP of the migrate admin process has no function key" >&2
         exit 1
       fi
-      code=$(show exitCode) || exit 1
-      if [ "$code" != 0 ]; then
-        echo "The migrate admin process exited with $code" >&2
+      headers=$(mktemp) && body=$(mktemp) || exit 1
+      trap 'rm -f "$headers" "$body"' EXIT
+      status=
+      for i in $(seq 30); do
+        http=$(curl --ipv4 --silent --show-error --max-time 240 --request POST --header "x-functions-key: $key" \\
+          --dump-header "$headers" --output "$body" --write-out '%%{http_code}' "https://$HOST/%s")
+        result=$?
+        status=$(tr -d '\\r' < "$headers" | tr 'A-Z' 'a-z' | sed -n 's/^%s: *//p')
+        [ -n "$status" ] && break
+        case "$result:$http" in
+          0:404|0:502|0:503|6:*|7:*|35:*|52:*|56:*) sleep 10 ;;
+          28:*)
+            echo "The function app $FUNCTION_APP of the migrate admin process did not answer within 240 seconds" >&2
+            exit 1 ;;
+          *)
+            cat "$body"
+            echo "The function app $FUNCTION_APP of the migrate admin process answered $http" >&2
+            exit 1 ;;
+        esac
+      done
+      if [ -z "$status" ]; then
+        echo "The function of the migrate admin process wasn't there within 5 minutes" >&2
         exit 1
       fi
-      """;
+      cat "$body"
+      if [ "$status" != 0 ]; then
+        echo "The migrate admin process exited with $status" >&2
+        exit 1
+      fi
+      """.formatted(FunctionPackage.MIGRATE_ROUTE, FunctionPackage.EXIT_STATUS_HEADER.toLowerCase(Locale.ROOT));
 
   private final Output<String> url;
   private final Output<String> resourceGroupName;
@@ -172,14 +185,16 @@ public class FunctionsApp extends ComponentResource {
     FunctionsAppArgs.Environment environmentArgs = args.environment();
     Path workDirectory = args.workDirectory() != null ? args.workDirectory() : Path.of("target", "azure", name);
 
-    ContainerImage image;
     FunctionPackage functionPackage;
+    // The package of the migrate admin process, for an application with a database
+    FunctionPackage migratePackage = null;
     if (DiagramModel.drawing) {
       // The diagram shows the image by its name only, and doesn't need Docker or the image
-      image = new ContainerImage("sha256:" + "0".repeat(64), ContainerImage.PLATFORM, List.of(), List.of());
       functionPackage = new FunctionPackage(workDirectory.resolve("package.zip"), "0".repeat(64));
+      if (db != null)
+        migratePackage = new FunctionPackage(workDirectory.resolve("migrate.zip"), "0".repeat(64));
     } else {
-      image = ContainerImage.inspect(args.image());
+      ContainerImage image = ContainerImage.inspect(args.image());
       Path imageDirectory = workDirectory.resolve(image.id().replace("sha256:", "").substring(0, 12));
       image.export(imageDirectory.resolve("rootfs"));
       functionPackage = FunctionPackage.build(
@@ -189,6 +204,12 @@ public class FunctionsApp extends ComponentResource {
           args.functions().hostExtensions(),
           imageDirectory.resolve("package.zip")
       );
+      if (db != null)
+        migratePackage = FunctionPackage.buildMigration(
+            imageDirectory.resolve("rootfs"),
+            image.command(db.migrateArgs()),
+            imageDirectory.resolve("migrate.zip")
+        );
     }
 
     var group = new ResourceGroup(name, ResourceGroupArgs.Empty, child());
@@ -206,6 +227,8 @@ public class FunctionsApp extends ComponentResource {
     Map<String, Output<String>> appEnvironment = new LinkedHashMap<>();
     // Resources the deployment of the package waits for, besides the function app's access to its storage
     List<Resource> deployDependencies = new ArrayList<>();
+    // What the function app of the migrate admin process is created with, for an application with a database
+    Migration migration = null;
     // The identity the application reads its secrets as, and logs in to the database as, if it has one. It is
     // user-assigned, rather than the function app's system-assigned identity, as its client id is needed to create its
     // database user, and its access to the secrets must be granted before the function app resolves them.
@@ -245,8 +268,8 @@ public class FunctionsApp extends ComponentResource {
       appEnvironment.put("DATABASE_SCHEMA", Output.of(db.schema()));
       appEnvironment.putAll(givenEnvironment);
 
-      // The identity the migrate admin process logs in to the database as, and pulls the image from the registry as.
-      // The deploying machine can't get tokens for a managed identity, so the migrate admin process runs in Azure.
+      // The identity the migrate admin process logs in to the database as. The deploying machine can't get tokens for a
+      // managed identity, so the migrate admin process runs in Azure, in a function app of its own.
       var migrateIdentity = new UserAssignedIdentity(name + "-migrate", UserAssignedIdentityArgs.builder()
           .resourceGroupName(group.name())
           .build(), child());
@@ -266,85 +289,18 @@ public class FunctionsApp extends ComponentResource {
           )))
           .build(), child(allowDeployer));
 
-      // The image is pushed to the registry, which Azure Container Instances pulls it from, in a repository named after
-      // the application, as the registry may be shared with other applications
-      Output<String> registryName = db.registryId().applyValue(ContainerRegistry::registryName);
-      Output<String> loginServer = ContainerregistryFunctions.getRegistry(GetRegistryArgs.builder()
-              .resourceGroupName(db.registryId().applyValue(ContainerRegistry::resourceGroup))
-              .registryName(registryName)
-              .build())
-          .applyValue(GetRegistryResult::loginServer);
-      var registryAccess = new RoleAssignment(name + "-registry", RoleAssignmentArgs.builder()
-          .scope(db.registryId())
-          .roleDefinitionId(roleDefinition(ACR_PULL))
-          .principalId(migrateIdentity.principalId())
-          .principalType(PrincipalType.ServicePrincipal)
-          .build(), child());
-      // Tagged with the image id, so that a new image is pushed and migrated
-      Output<String> remoteImage = Output.format("%s/%s:%s", loginServer, name, image.id().replace("sha256:", ""));
-      var push = new Command(name + "-push-image", CommandArgs.builder()
-          .create(shell(List.of("az", "acr", "login", "--name", "$REGISTRY")) + " && "
-              + shell(List.of("docker", "tag", image.id(), "$IMAGE")) + " && "
-              + shell(List.of("docker", "push", "$IMAGE")))
-          .environment(environment(Map.of("REGISTRY", registryName, "IMAGE", remoteImage)))
-          .build(), child());
-
       Map<String, Output<String>> migrateEnvironment = new LinkedHashMap<>(appEnvironment);
       migrateEnvironment.put("DATABASE_AUTHENTICATION", Output.of("ActiveDirectoryManagedIdentity"));
       migrateEnvironment.put("DATABASE_USER", migrateIdentity.clientId());
       migrateEnvironment.put("DATABASE_ROLE", Output.of(db.role()));
-      // Runs once, and is replaced, and so run again, when anything about it changes, such as the image. The command
-      // replaces the entry point of the image, unlike the arguments of docker run.
-      var migrateContainer = new ContainerGroup(name + "-migrate", ContainerGroupArgs.builder()
-          .resourceGroupName(group.name())
-          .osType(OperatingSystemTypes.Linux)
-          .restartPolicy(ContainerGroupRestartPolicy.Never)
-          .identity(migrateIdentity.id().applyValue(id -> ContainerGroupIdentityArgs.builder()
-              .type(ResourceIdentityType.UserAssigned)
-              .userAssignedIdentities(List.of(id))
-              .build()))
-          .imageRegistryCredentials(Output.tuple(loginServer, migrateIdentity.id()).applyValue(r ->
-              List.of(ImageRegistryCredentialArgs.builder().server(r.t1).identity(r.t2).build())))
-          .containers(Output.tuple(remoteImage, environment(migrateEnvironment)).applyValue(c -> List.of(
-              ContainerArgs.builder()
-                  .name("migrate")
-                  .image(c.t1)
-                  .command(image.command(db.migrateArgs()))
-                  .environmentVariables(c.t2.entrySet().stream()
-                      .map(e -> EnvironmentVariableArgs.builder().name(e.getKey()).value(e.getValue()).build())
-                      .toList())
-                  .resources(ResourceRequirementsArgs.builder()
-                      .requests(ResourceRequestsArgs.builder().cpu(1.0).memoryInGB(1.0).build())
-                      .build())
-                  .build())))
-          .build(), CustomResourceOptions.builder()
-          .parent(this)
-          .dependsOn(provision, push, registryAccess)
-          .replaceOnChanges("*")
-          .build());
-      var migration = new Command(name + "-migrate", CommandArgs.builder()
-          .create(AWAIT_MIGRATION)
-          .environment(environment(Map.of("RESOURCE_GROUP", group.name(), "CONTAINER_GROUP", migrateContainer.name())))
-          .triggers(migrateContainer.id().applyValue(id -> List.<Object>of(id)))
-          .build(), child(migrateContainer));
+      migration = new Migration(migratePackage, migrateIdentity, migrateEnvironment, deployerIp, provision);
       this.databaseServer = Optional.of(serverHost);
       this.databaseName = Optional.of(databaseName);
-      deployDependencies.add(migration);
     }
 
     // Function app
 
-    // Storage account names are at most 24 lower case letters and digits, including the 8 random characters added
-    String storageName = name.replace("-", "");
-    storageName = storageName.substring(0, Math.min(16, storageName.length()));
-    var storage = new StorageAccount(storageName, StorageAccountArgs.builder()
-        .resourceGroupName(group.name())
-        .kind(Kind.StorageV2)
-        .sku(com.pulumi.azurenative.storage.inputs.SkuArgs.builder().name(SkuName.Standard_LRS).build())
-        .allowBlobPublicAccess(false)
-        .allowSharedKeyAccess(false)
-        .minimumTlsVersion("TLS1_2")
-        .build(), child());
+    var storage = storageAccount(storageName(name, ""), group.name());
     var packages = new BlobContainer(name + "-packages", BlobContainerArgs.builder()
         .resourceGroupName(group.name())
         .accountName(storage.name())
@@ -362,6 +318,8 @@ public class FunctionsApp extends ComponentResource {
         .build(), child());
     if (args.alerts().frequency() > 0)
       EventAlert.createAll(name, group.name(), insights.id(), args.alerts().emails(), args.alerts().frequency(), child());
+    if (migration != null)
+      deployDependencies.add(migrate(name, group.name(), insights, migration));
     var plan = new AppServicePlan(name, AppServicePlanArgs.builder()
         .resourceGroupName(group.name())
         .kind("functionapp")
@@ -418,13 +376,7 @@ public class FunctionsApp extends ComponentResource {
                 .build())
             .build())
         .build(), child(vault.access()));
-    var storageAccess = new RoleAssignment(name + "-storage", RoleAssignmentArgs.builder()
-        .scope(storage.id())
-        .roleDefinitionId(roleDefinition(STORAGE_BLOB_DATA_OWNER))
-        .principalId(app.identity().applyValue(i -> i.orElseThrow().principalId()))
-        .principalType(PrincipalType.ServicePrincipal)
-        .build(), child());
-    deployDependencies.add(storageAccess);
+    deployDependencies.add(storageAccess(name + "-storage", storage, app));
 
     new Command(name + "-deploy-package", CommandArgs.builder()
         .create(shell(List.of("az", "functionapp", "deployment", "source", "config-zip", "--resource-group",
@@ -494,6 +446,132 @@ public class FunctionsApp extends ComponentResource {
   /// What [DeploymentDiagram] draws of it
   Output<DiagramModel.App> diagram() {
     return diagram;
+  }
+
+  /// What the function app of the migrate admin process is created with
+  ///
+  /// @param functionPackage the package running the migrate admin process
+  /// @param identity the identity the migrate admin process logs in to the database as
+  /// @param environment the environment of the migrate admin process
+  /// @param deployerIp the public IP address of the deploying machine, the only one let through to the function app
+  /// @param provision the provisioning of the database, which the migrate admin process runs after
+  private record Migration(
+      FunctionPackage functionPackage,
+      UserAssignedIdentity identity,
+      Map<String, Output<String>> environment,
+      String deployerIp,
+      Resource provision
+  ) {}
+
+  /// Creates the function app of the migrate admin process, on a Flex Consumption plan of its own with the Python
+  /// runtime, deploys its package, and runs it. Its function app has the identity of the migrate admin process, not
+  /// that of the application, and lets only the deploying machine through.
+  ///
+  /// @return the run of the migrate admin process, which the deployment of the application waits for
+  private Command migrate(String name, Output<String> group, Component insights, Migration migration) {
+    String migrateName = name + "-migrate";
+    var storage = storageAccount(storageName(name, "mig"), group);
+    var packages = new BlobContainer(migrateName + "-packages", BlobContainerArgs.builder()
+        .resourceGroupName(group)
+        .accountName(storage.name())
+        .build(), child());
+    var plan = new AppServicePlan(migrateName, AppServicePlanArgs.builder()
+        .resourceGroupName(group)
+        .kind("functionapp")
+        .reserved(true)
+        .sku(SkuDescriptionArgs.builder().name("FC1").tier("FlexConsumption").build())
+        .build(), child());
+    List<Output<NameValuePairArgs>> settings = new ArrayList<>();
+    settings.add(setting("AzureWebJobsStorage__accountName", storage.name()));
+    settings.add(setting("APPLICATIONINSIGHTS_CONNECTION_STRING", insights.connectionString()));
+    migration.environment().forEach((key, value) -> settings.add(setting(key, value)));
+    var app = new WebApp(migrateName, WebAppArgs.builder()
+        .resourceGroupName(group)
+        .kind("functionapp,linux")
+        .serverFarmId(plan.id())
+        .httpsOnly(true)
+        // The system-assigned identity accesses the storage account, and the user-assigned one the database
+        .identity(ManagedServiceIdentityArgs.builder()
+            .type(ManagedServiceIdentityType.SystemAssigned_UserAssigned)
+            .userAssignedIdentities(migration.identity().id().applyValue(List::of))
+            .build())
+        .siteConfig(Output.all(settings).applyValue(s -> SiteConfigArgs.builder()
+            .appSettings(s)
+            .minTlsVersion("1.2")
+            .ipSecurityRestrictions(IpSecurityRestrictionArgs.builder()
+                .name("deployer")
+                .ipAddress(migration.deployerIp() + "/32")
+                .action("Allow")
+                .priority(100)
+                .build())
+            .ipSecurityRestrictionsDefaultAction(Either.ofRight(DefaultAction.Deny))
+            .build()))
+        .functionAppConfig(FunctionAppConfigArgs.builder()
+            .deployment(FunctionsDeploymentArgs.builder()
+                .storage(FunctionsDeploymentStorageArgs.builder()
+                    .type(FunctionsDeploymentStorageType.BlobContainer)
+                    .value(Output.format("%s%s", storage.primaryEndpoints().applyValue(EndpointsResponse::blob),
+                        packages.name()))
+                    .authentication(FunctionsDeploymentStorageAuthenticationArgs.builder()
+                        .type(AuthenticationType.SystemAssignedIdentity)
+                        .build())
+                    .build())
+                .build())
+            .runtime(FunctionsRuntimeArgs.builder().name(RuntimeName.Python).version("3.12").build())
+            // One migration at a time, on the smallest instance
+            .scaleAndConcurrency(FunctionsScaleAndConcurrencyArgs.builder()
+                .instanceMemoryMB(512)
+                .maximumInstanceCount(1)
+                .build())
+            .build())
+        .build(), child());
+    var storageAccess = storageAccess(migrateName + "-storage", storage, app);
+    var deploy = new Command(migrateName + "-deploy-package", CommandArgs.builder()
+        .create(shell(List.of("az", "functionapp", "deployment", "source", "config-zip", "--resource-group",
+            "$RESOURCE_GROUP", "--name", "$FUNCTION_APP", "--src",
+            migration.functionPackage().file().toAbsolutePath().toString())))
+        .environment(environment(Map.of("RESOURCE_GROUP", group, "FUNCTION_APP", app.name())))
+        .triggers(migration.functionPackage().sha256())
+        .build(), child(storageAccess));
+    // Runs again with a new package, as with a new image, and when the environment of the migrate admin process changes
+    return new Command(migrateName, CommandArgs.builder()
+        .create(RUN_MIGRATION)
+        .environment(environment(Map.of("RESOURCE_GROUP", group, "FUNCTION_APP", app.name(),
+            "HOST", app.defaultHostName())))
+        .triggers(Output.tuple(app.id(), environment(migration.environment())).applyValue(t ->
+            List.<Object>of(migration.functionPackage().sha256(), t.t1, t.t2)))
+        .build(), child(deploy, migration.provision()));
+  }
+
+  /// A storage account for the Functions host and the deployment package of a function app, which the function app
+  /// accesses with its system-assigned identity, see [#storageAccess(String, StorageAccount, WebApp)]
+  private StorageAccount storageAccount(String name, Output<String> group) {
+    return new StorageAccount(name, StorageAccountArgs.builder()
+        .resourceGroupName(group)
+        .kind(Kind.StorageV2)
+        .sku(com.pulumi.azurenative.storage.inputs.SkuArgs.builder().name(SkuName.Standard_LRS).build())
+        .allowBlobPublicAccess(false)
+        .allowSharedKeyAccess(false)
+        .minimumTlsVersion("TLS1_2")
+        .build(), child());
+  }
+
+  /// The name of a storage account of the application, which the account is named after with a random suffix: at most
+  /// 24 lower case letters and digits, including the 8 random characters added, so the application's name without
+  /// hyphens, shortened to leave room for the suffix given
+  private static String storageName(String name, String suffix) {
+    String storageName = name.replace("-", "");
+    return storageName.substring(0, Math.min(16 - suffix.length(), storageName.length())) + suffix;
+  }
+
+  /// The function app's access to its storage account, which it must have before its package is deployed
+  private RoleAssignment storageAccess(String name, StorageAccount storage, WebApp app) {
+    return new RoleAssignment(name, RoleAssignmentArgs.builder()
+        .scope(storage.id())
+        .roleDefinitionId(roleDefinition(STORAGE_BLOB_DATA_OWNER))
+        .principalId(app.identity().applyValue(i -> i.orElseThrow().principalId()))
+        .principalType(PrincipalType.ServicePrincipal)
+        .build(), child());
   }
 
   private CustomResourceOptions child(Resource... dependencies) {

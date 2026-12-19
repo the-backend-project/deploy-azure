@@ -54,6 +54,40 @@ public class FunctionPackageTest {
   }
 
   @Test
+  void theMigrationPackageRunsTheMigrateAdminProcessFromAPythonFunction() throws IOException {
+    Path rootfs = rootfs("demo", "lib64/ld-linux-x86-64.so.2", "lib64/libc.so.6");
+    FunctionPackage functionPackage = FunctionPackage.buildMigration(
+        rootfs, List.of("/demo", "migrate"), dir.resolve("migrate.zip"));
+    try (FileSystem zip = open(functionPackage.file())) {
+      String script = Files.readString(zip.getPath(FunctionPackage.MIGRATE));
+      assertThat(script)
+          .doesNotContain("PORT")
+          .endsWith("exec './lib64/ld-linux-x86-64.so.2' --library-path \"$PWD/lib64\" './demo' 'migrate'\n");
+      assertThat(Files.readString(zip.getPath(FunctionPackage.MIGRATE_FUNCTION)))
+          .contains("@app.route(route=\"migrate\", methods=[\"POST\"])")
+          .contains("os.path.join(directory, \"migrate.sh\")")
+          .contains("timeout=200")
+          .contains("headers={\"X-Exit-Status\": str(status)}")
+          .contains("http_auth_level=func.AuthLevel.FUNCTION");
+      JsonObject host = json(zip, "host.json");
+      assertThat(host.has("customHandler")).isFalse();
+      assertThat(host.getAsJsonObject("logging").getAsJsonObject("applicationInsights")
+          .getAsJsonObject("samplingSettings").get("excludedTypes").getAsString()).isEqualTo("Trace");
+      assertThat(permissions(zip, "demo")).isEqualTo("rwxr-xr-x");
+      assertThat(Files.exists(zip.getPath(FunctionPackage.LAUNCHER))).isFalse();
+    }
+  }
+
+  @Test
+  void theMigrationPackageMustNotOverwriteAFileOfTheImage() throws IOException {
+    Path rootfs = rootfs("demo", "function_app.py");
+    assertThatThrownBy(() -> FunctionPackage.buildMigration(rootfs, List.of("/demo", "migrate"),
+        dir.resolve("migrate.zip")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("function_app.py");
+  }
+
+  @Test
   void packageIsReproducible() throws IOException, InterruptedException {
     Path rootfs = rootfs("demo", "lib64/libc.so.6");
     FunctionPackage first = FunctionPackage.build(rootfs, List.of("/demo"), dir.resolve("first.zip"));

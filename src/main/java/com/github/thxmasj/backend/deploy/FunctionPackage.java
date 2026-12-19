@@ -40,10 +40,24 @@ import java.util.stream.Stream;
 /// Other functions, see [FunctionDefinition], are added with their `function.json`, along with the settings of the
 /// host's extensions which they use. The host then gets the extensions from the extension bundle.
 ///
+/// The migrate admin process runs from a package of its own, see [#buildMigration(Path, List, Path)], in a function
+/// app of the Python runtime, whose HTTP function runs it and answers with what it wrote and its exit status.
+///
 /// The package is reproducible: building it twice from the same file system gives identical bytes.
 public record FunctionPackage(Path file, String sha256) {
 
   static final String LAUNCHER = "launch.sh";
+  /// The script of the package of the migrate admin process, which runs it
+  static final String MIGRATE = "migrate.sh";
+  /// The Python module of the package of the migrate admin process, with its HTTP function
+  static final String MIGRATE_FUNCTION = "function_app.py";
+  /// The route of the HTTP function running the migrate admin process, below the Functions host's prefix `api`
+  static final String MIGRATE_ROUTE = "api/migrate";
+  /// The response header of the HTTP function with the exit status of the migrate admin process
+  static final String EXIT_STATUS_HEADER = "X-Exit-Status";
+  /// The seconds the migrate admin process may run, before the HTTP function stops it and answers, which it must do
+  /// within the 230 seconds the front end of Azure waits for a response
+  static final int MIGRATE_TIMEOUT = 200;
   private static final Pattern DYNAMIC_LOADER = Pattern.compile("ld-(linux|musl)-[^/]*\\.so(\\.[0-9]+)*");
   private static final FileTime TIMESTAMP = FileTime.from(Instant.parse("2000-01-01T00:00:00Z"));
 
@@ -82,32 +96,65 @@ public record FunctionPackage(Path file, String sha256) {
       if (!extension.matches("[A-Za-z][A-Za-z0-9]*") || extension.equals("http"))
         throw new IllegalArgumentException("Not the name of an extension the deployment doesn't set: " + extension);
     try {
-      Files.createDirectories(file.toAbsolutePath().getParent());
-      Files.deleteIfExists(file);
-      try (FileSystem zip = FileSystems.newFileSystem(
-          URI.create("jar:" + file.toAbsolutePath().toUri()),
-          Map.of("create", "true", "enablePosixFileAttributes", "true")
-      )) {
-        List<Path> files;
-        try (Stream<Path> walk = Files.walk(rootfs)) {
-          files = walk.filter(Files::isRegularFile).sorted().toList();
-        }
-        for (Path source : files)
-          write(zip, rootfs.relativize(source).toString(), Files.readAllBytes(source),
-              Files.getPosixFilePermissions(source));
-        write(zip, "host.json", hostJson(!functions.isEmpty(), hostExtensions).getBytes(UTF_8), Set.of());
-        write(zip, LAUNCHER, launcher(rootfs, command).getBytes(UTF_8), Set.of());
-        for (FunctionDefinition function : functions)
-          write(zip, function.name() + "/function.json", function.functionJson().getBytes(UTF_8), Set.of());
-        try (Stream<Path> directories = Files.walk(zip.getPath("/"))) {
-          for (Path directory : directories.filter(p -> p.getNameCount() > 0 && Files.isDirectory(p)).toList())
-            setTimes(directory);
-        }
-      }
-      return new FunctionPackage(file, sha256(file));
+      Map<String, String> generated = new TreeMap<>();
+      generated.put("host.json", hostJson(!functions.isEmpty(), hostExtensions));
+      generated.put(LAUNCHER, launcher(rootfs, command));
+      for (FunctionDefinition function : functions)
+        generated.put(function.name() + "/function.json", function.functionJson());
+      return write(rootfs, generated, file);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
+  }
+
+  /// A package running the migrate admin process, in a function app of the Python runtime: its HTTP function, at
+  /// [#MIGRATE_ROUTE], runs the command, and answers with what it wrote, and with its exit status in the header
+  /// [#EXIT_STATUS_HEADER]. The function requires a function key.
+  ///
+  /// @param rootfs the file system of the image
+  /// @param command the entry point of the image with the arguments running the migrate admin process, with an
+  ///     absolute path to the executable
+  /// @param file where to write the package
+  public static FunctionPackage buildMigration(Path rootfs, List<String> command, Path file) {
+    if (command.isEmpty() || !command.getFirst().startsWith("/"))
+      throw new IllegalArgumentException("The image must have an entry point with an absolute path, not " + command);
+    for (String name : List.of(MIGRATE, MIGRATE_FUNCTION, "host.json"))
+      if (Files.exists(rootfs.resolve(name)))
+        throw new IllegalArgumentException("The image has a file " + name + " at its root, which is the package's");
+    try {
+      return write(rootfs, Map.of(
+          "host.json", MIGRATE_HOST_JSON,
+          MIGRATE, script(rootfs, command, "Runs the migrate admin process.", false),
+          MIGRATE_FUNCTION, MIGRATE_FUNCTION_SOURCE
+      ), file);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /// The file system of the image, and the files generated for it, by their names in the package
+  private static FunctionPackage write(Path rootfs, Map<String, String> generated, Path file) throws IOException {
+    Files.createDirectories(file.toAbsolutePath().getParent());
+    Files.deleteIfExists(file);
+    try (FileSystem zip = FileSystems.newFileSystem(
+        URI.create("jar:" + file.toAbsolutePath().toUri()),
+        Map.of("create", "true", "enablePosixFileAttributes", "true")
+    )) {
+      List<Path> files;
+      try (Stream<Path> walk = Files.walk(rootfs)) {
+        files = walk.filter(Files::isRegularFile).sorted().toList();
+      }
+      for (Path source : files)
+        write(zip, rootfs.relativize(source).toString(), Files.readAllBytes(source),
+            Files.getPosixFilePermissions(source));
+      for (Map.Entry<String, String> generatedFile : new TreeMap<>(generated).entrySet())
+        write(zip, generatedFile.getKey(), generatedFile.getValue().getBytes(UTF_8), Set.of());
+      try (Stream<Path> directories = Files.walk(zip.getPath("/"))) {
+        for (Path directory : directories.filter(p -> p.getNameCount() > 0 && Files.isDirectory(p)).toList())
+          setTimes(directory);
+      }
+    }
+    return new FunctionPackage(file, sha256(file));
   }
 
   private static void write(FileSystem zip, String name, byte[] content, Set<PosixFilePermission> permissions)
@@ -183,6 +230,13 @@ public record FunctionPackage(Path file, String sha256) {
   /// The Functions host tells the custom handler which port to listen on in `FUNCTIONS_CUSTOMHANDLER_PORT`, while the
   /// application expects it in `PORT`.
   static String launcher(Path rootfs, List<String> command) throws IOException {
+    return script(rootfs, command, "Starts the application as an Azure Functions custom handler.", true);
+  }
+
+  /// A shell script running the command from the directory of the package, with the packaged dynamic loader if there
+  /// is one, and with `PORT` set to the port of the custom handler if `port`
+  private static String script(Path rootfs, List<String> command, String description, boolean port)
+      throws IOException {
     String executable = "./" + command.getFirst().substring(1);
     String arguments = command.stream().skip(1).map(FunctionPackage::quote).map(a -> " " + a).collect(joining());
     List<Path> loaders;
@@ -210,12 +264,68 @@ public record FunctionPackage(Path file, String sha256) {
           + quote(executable) + arguments;
     }
     return """
-        # Generated by deploy-azure. Starts the application as an Azure Functions custom handler.
+        # Generated by deploy-azure. %s
         cd "$(dirname "$0")"
-        export PORT="$FUNCTIONS_CUSTOMHANDLER_PORT"
-        %s
-        """.formatted(exec);
+        %s%s
+        """.formatted(description, port ? "export PORT=\"$FUNCTIONS_CUSTOMHANDLER_PORT\"\n" : "", exec);
   }
+
+  /// The host of the package of the migrate admin process, which collects its lines as traces, as for the application
+  static final String MIGRATE_HOST_JSON = """
+      {
+        "version": "2.0",
+        "logging": {
+          "applicationInsights": {
+            "samplingSettings": {
+              "excludedTypes": "Trace"
+            }
+          }
+        },
+        "extensionBundle": {
+          "id": "Microsoft.Azure.Functions.ExtensionBundle",
+          "version": "[4.0.0, 5.0.0)"
+        }
+      }
+      """;
+
+  /// The HTTP function running the migrate admin process, in the Python v2 programming model. It writes each line the
+  /// process wrote to the log, which the host collects in Application Insights, and answers with all of them, and with
+  /// the exit status in a header, also when the process failed, so that the caller tells a migration which ran from a
+  /// function which didn't. A process still running after [#MIGRATE_TIMEOUT] seconds is stopped, with the status
+  /// `124`, as `timeout` of coreutils does.
+  static final String MIGRATE_FUNCTION_SOURCE = """
+      # Generated by deploy-azure. Runs the migrate admin process, and answers with what it wrote and its exit status.
+      import logging
+      import os
+      import subprocess
+
+      import azure.functions as func
+
+      app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
+
+
+      @app.route(route="%s", methods=["POST"])
+      def migrate(req: func.HttpRequest) -> func.HttpResponse:
+          directory = os.path.dirname(os.path.abspath(__file__))
+          try:
+              process = subprocess.run(
+                  ["/bin/sh", os.path.join(directory, "%s")],
+                  cwd=directory,
+                  stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  timeout=%d,
+              )
+              status, output = process.returncode, process.stdout
+          except subprocess.TimeoutExpired as e:
+              status = 124
+              output = (e.output or b"") + b"\\nThe migrate admin process did not exit within %d seconds\\n"
+          text = output.decode("utf-8", errors="replace")
+          for line in text.splitlines():
+              logging.info(line)
+          return func.HttpResponse(text, status_code=200, mimetype="text/plain", headers={"%s": str(status)})
+      """.formatted(MIGRATE_ROUTE.substring("api/".length()), MIGRATE, MIGRATE_TIMEOUT, MIGRATE_TIMEOUT,
+      EXIT_STATUS_HEADER);
 
   private static String quote(String s) {
     return "'" + s.replace("'", "'\\''") + "'";

@@ -54,14 +54,4 @@ public class SqlDatabaseTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
-  @Test
-  void theRegistryIsFoundFromItsResourceId() {
-    String id = "/subscriptions/0000/resourceGroups/shared-registry1234/providers/Microsoft.ContainerRegistry/registries/sharedregistryabcd";
-
-    assertThat(ContainerRegistry.resourceGroup(id)).isEqualTo("shared-registry1234");
-    assertThat(ContainerRegistry.registryName(id)).isEqualTo("sharedregistryabcd");
-    assertThatThrownBy(() -> ContainerRegistry.registryName(id + "/replications/x"))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
 }

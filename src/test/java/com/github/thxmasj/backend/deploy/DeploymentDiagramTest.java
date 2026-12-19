@@ -22,26 +22,25 @@ public class DeploymentDiagramTest {
       "/subscriptions/0000/resourceGroups/shared-db1234/providers/Microsoft.Sql/servers/shared-dbabcd/databases/shared";
 
   /// Two applications with a database, of which one knows the other's URL and produces to Event Hubs, and one
-  /// without, all images of a registry, which Docker has never seen
+  /// without, all images which Docker has never seen
   private static void program(Context ctx) {
     var db = new SqlDatabase("shop-db", sqlDatabaseArgs().build(), ComponentResourceOptions.Empty);
-    var registry = new ContainerRegistry("shop-registry", ComponentResourceOptions.Empty);
     var events = new EventHubs("shop-events", List.of("orders", "payments"), 1, ComponentResourceOptions.Empty);
     var access = new EventHubsAccess("shop-api", events.namespaceId(), ComponentResourceOptions.Empty);
     var idpName = new FunctionsAppName("identity-provider", ComponentResourceOptions.Empty);
     new FunctionsApp(idpName, functionsAppArgs("ghcr.io/the-backend-project/identity-provider@sha256:0123")
-        .database(database("identity_provider", "IdentityProvider", db.databaseId(), registry.registryId()))
+        .database(database("identity_provider", "IdentityProvider", db.databaseId()))
         .environment(environment().urlVariables(List.of("ISSUER")))
         .build(), ComponentResourceOptions.Empty);
     new FunctionsApp("shop-api", functionsAppArgs("ghcr.io/example/shop-api:1.0")
-        .database(database("shop", "Shop", db.databaseId(), registry.registryId()).deployerIp("192.0.2.1"))
+        .database(database("shop", "Shop", db.databaseId()).deployerIp("192.0.2.1"))
         .environment(environment()
             .outputs(Map.of("TOKEN_ISSUER", idpName.url().applyValue(u -> u + "/"),
                 "KAFKA_BOOTSTRAP_SERVERS", access.bootstrapServers()))
             .secrets(access.saslJaasConfig().applyValue(c -> Map.of("KAFKA_SASL_JAAS_CONFIG", c))))
         .build(), ComponentResourceOptions.Empty);
     new FunctionsApp("reports", functionsAppArgs("reports")
-        .database(database("reports", "Reports", Output.of(OTHER_DATABASE), registry.registryId()))
+        .database(database("reports", "Reports", Output.of(OTHER_DATABASE)))
         .build(), ComponentResourceOptions.Empty);
   }
 
@@ -56,14 +55,11 @@ public class DeploymentDiagramTest {
               rectangle "resource group" <<group>> as identity_provider_group {
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider**\\n----\\n<<artifact>> identity-provider" <<function app>> as identity_provider
                 node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as identity_provider_vault
+                node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider-migrate**\\n----\\n<<artifact>> identity-provider migrate" <<function app>> as identity_provider_migrate
               }
             """)
         .contains("<<artifact>> shop-api\" <<function app>> as shop_api\n")
-        .contains("""
-              rectangle "resource group" <<group>> as shop_registry_group {
-                node "<img:azure/Container-Registries.svg{scale=2}>\\n**shopregistry**" <<container registry>> as shop_registry
-              }
-            """)
+        .doesNotContain("registry")
         .contains("""
                 node "<img:azure/Event-Hubs.svg{scale=2}>\\n**shop-events**" <<Event Hubs namespace>> as shop_events {
                   queue "orders" <<event hub>> as shop_events_hub1
@@ -91,8 +87,11 @@ public class DeploymentDiagramTest {
         "reports -right-> reports_vault",
         "shop_api --> identity_provider : HTTPS",
         "identity_provider --> shop_db : TDS",
+        "identity_provider_migrate --> shop_db : TDS",
         "shop_api --> shop_db : TDS",
+        "shop_api_migrate --> shop_db : TDS",
         "reports --> shared_dbabcd : TDS",
+        "reports_migrate --> shared_dbabcd : TDS",
         "shop_api --> shop_events : Kafka"
     );
   }
@@ -173,6 +172,7 @@ public class DeploymentDiagramTest {
     assertThat(plantUml.lines().filter(l -> l.contains("->")).toList()).containsExactly(
         "hello_world -right-> hello_world_vault",
         "hello_world --> hello_world_db : TDS",
+        "hello_world_migrate --> hello_world_db : TDS",
         "hello_world --> hello_world_events : Kafka"
     );
   }

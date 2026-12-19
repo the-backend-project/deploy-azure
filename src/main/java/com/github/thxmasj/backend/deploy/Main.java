@@ -68,7 +68,7 @@ public final class Main {
           new IllegalArgumentException("databaseSchema is required for an application with a database"));
       String role = optional(config, "databaseRole").orElseThrow(() ->
           new IllegalArgumentException("databaseRole is required for an application with a database"));
-      var database = database(schema, role, databaseId(ctx, config, name), registryId(ctx, config, name));
+      var database = database(schema, role, databaseId(ctx, config, name));
       config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(database::migrateArgs);
       optional(config, "deployerIp").ifPresent(database::deployerIp);
       args.database(database);
@@ -123,17 +123,6 @@ public final class Main {
       default -> throw new IllegalArgumentException(
           "databaseFreeLimitExhaustionBehavior must be AutoPause or BillOverUsage, not " + value);
     };
-  }
-
-  /// The container registry `containerRegistryId` of another stack, or else one which this stack creates and exports
-  /// as `containerRegistryId`
-  private static Output<String> registryId(Context ctx, Config config, String name) {
-    Optional<String> existing = optional(config, "containerRegistryId");
-    if (existing.isPresent())
-      return Output.of(existing.get());
-    Output<String> registryId = new ContainerRegistry(name + "-registry", ComponentResourceOptions.Empty).registryId();
-    ctx.export("containerRegistryId", registryId);
-    return registryId;
   }
 
   /// What the application gets from the Event Hubs namespace it has access to: the functions of its Kafka triggers,

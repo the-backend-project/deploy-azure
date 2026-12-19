@@ -42,14 +42,16 @@ import tools.jackson.databind.json.JsonMapper;
 /// A UML deployment diagram of what a Pulumi program's components create, drawn from the program rather than by hand,
 /// so that it can't drift from what is deployed. The program is run with the configuration of a stack under Pulumi's
 /// mocks, which create nothing and need neither Azure nor Docker: a [FunctionsApp] then neither inspects nor exports its
-/// image. The components, [FunctionsApp], [SqlDatabase], [ContainerRegistry], [EventHubs] and [EventHubsAccess], each
-/// tell what they create, and the diagram shows:
+/// image. The components, [FunctionsApp], [SqlDatabase], [EventHubs] and [EventHubsAccess], each tell what they
+/// create, and the diagram shows:
 ///
 /// - **Resource groups**, a box for each, holding the resources a component creates in it: a function app and its Key
-///   Vault, an SQL server with its database, a container registry, or an Event Hubs namespace with its event hubs.
+///   Vault, and, for an application with a database, the function app of its migrate admin process, an SQL server
+///   with its database, or an Event Hubs namespace with its event hubs.
 /// - **Artifacts**: on each function app, its deployment package, named after the image it is built from.
 /// - **Communication paths**: HTTPS from an application to each other one whose URL it is given in its environment,
-///   TDS from each application with a database to the SQL server, and Kafka to the Event Hubs namespace from each
+///   TDS from each application with a database, and from its migrate admin process, to the SQL server, and Kafka to
+///   the Event Hubs namespace from each
 ///   application with an [EventHubsAccess] of its name. A database or namespace of another stack, which a program
 ///   gives by its resource id, is drawn in a resource group of its own too.
 /// - **Network**: a note on each SQL server with its firewall rules and its authentication, and a legend saying that
@@ -60,9 +62,9 @@ import tools.jackson.databind.json.JsonMapper;
 ///
 /// Nodes that aren't resources of the program, such as the callers from outside Azure and the deploying machine, are
 /// the application's to add, with [#outside(String)]. Their paths reach the nodes of the diagram by their aliases: a
-/// function app's is the name of its application, with `_` for `-`, as in `identity_provider`, and its Key Vault's that
-/// with `_vault` added. An SQL server's, a registry's or a namespace's is the name of its component the same way, or,
-/// for one of another stack, its own name.
+/// function app's is the name of its application, with `_` for `-`, as in `identity_provider`, its Key Vault's that
+/// with `_vault` added, and the function app of its migrate admin process's that with `_migrate` added. An SQL
+/// server's or a namespace's is the name of its component the same way, or, for one of another stack, its own name.
 ///
 /// A program draws its diagram in a mode of its own, beside the one Pulumi runs, as [Main] does:
 ///
@@ -78,8 +80,7 @@ public final class DeploymentDiagram {
 
   /// The icons, in the resources next to this class, by the names the PlantUML gives them in `azure/`
   private static final List<String> ICONS = List.of(
-      "Function-Apps.svg", "Key-Vaults.svg", "SQL-Server.svg", "SQL-Database.svg", "Container-Registries.svg",
-      "Event-Hubs.svg");
+      "Function-Apps.svg", "Key-Vaults.svg", "SQL-Server.svg", "SQL-Database.svg", "Event-Hubs.svg");
 
   /// The colours of the diagram in a dark theme, as the diagrams of the backend project's `diagram` library have
   /// them. PlantUML gives the colours in `style` attributes, which only `!important` overrides.
@@ -196,7 +197,6 @@ public final class DeploymentDiagram {
   private record Model(
       List<DiagramModel.App> apps,
       List<DiagramModel.Database> databases,
-      List<DiagramModel.Registry> registries,
       List<DiagramModel.EventHubs> eventHubs,
       List<DiagramModel.EventHubsAccess> eventHubsAccess
   ) {}
@@ -224,7 +224,6 @@ public final class DeploymentDiagram {
       return new Model(
           values(resources, FunctionsApp.class, FunctionsApp::diagram),
           values(resources, SqlDatabase.class, SqlDatabase::diagram),
-          values(resources, ContainerRegistry.class, ContainerRegistry::diagram),
           values(resources, EventHubs.class, EventHubs::diagram),
           values(resources, EventHubsAccess.class, EventHubsAccess::diagram)
       );
@@ -365,15 +364,12 @@ public final class DeploymentDiagram {
           .append("**\\n----\\n<<artifact>> ").append(artifact(app.image())).append("\" <<function app>> as ")
           .append(alias).append('\n')
           .append("    node \"<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault\" <<Key Vault>> as ").append(alias)
-          .append("_vault\n")
-          .append("  }\n");
-    }
-    for (DiagramModel.Registry registry : model.registries()) {
-      String alias = alias(registry.name());
-      out.append("  rectangle \"resource group\" <<group>> as ").append(alias).append("_group {\n")
-          .append("    node \"<img:azure/Container-Registries.svg{scale=2}>\\n**").append(registry.registry())
-          .append("**\" <<container registry>> as ").append(alias).append('\n')
-          .append("  }\n");
+          .append("_vault\n");
+      if (app.databaseId().isPresent())
+        out.append("    node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
+            .append("-migrate**\\n----\\n<<artifact>> ").append(artifact(app.image()))
+            .append(" migrate\" <<function app>> as ").append(alias).append("_migrate\n");
+      out.append("  }\n");
     }
     for (Namespace namespace : namespaces.values()) {
       out.append("  rectangle \"").append(groupLabel(namespace.otherStack())).append("\" <<group>> as ")
@@ -412,7 +408,8 @@ public final class DeploymentDiagram {
           out.append(alias(app.name())).append(" --> ").append(alias(other.name())).append(" : HTTPS\n");
     for (DiagramModel.App app : model.apps())
       app.databaseId().ifPresent(id ->
-          out.append(alias(app.name())).append(" --> ").append(servers.get(id).alias()).append(" : TDS\n"));
+          out.append(alias(app.name())).append(" --> ").append(servers.get(id).alias()).append(" : TDS\n")
+              .append(alias(app.name())).append("_migrate --> ").append(servers.get(id).alias()).append(" : TDS\n"));
     Set<String> appNames = new HashSet<>(model.apps().stream().map(DiagramModel.App::name).toList());
     for (DiagramModel.EventHubsAccess access : model.eventHubsAccess())
       if (appNames.contains(access.name()))
@@ -451,7 +448,8 @@ public final class DeploymentDiagram {
         + "reach the URL of a function app" + (tds ? ", TDS paths the SQL server on port 1433" : "")
         + (kafka ? ", Kafka paths the Event Hubs namespace on port 9093" : "") + ". The artifact of a function app is "
         + "the deployment package built from the image of its name, which the Functions host runs as a custom handler, "
-        + "with the secrets it reads from the Key Vault beside it.";
+        + "with the secrets it reads from the Key Vault beside it" + (tds ? ", or, marked migrate, the package running "
+        + "the migrate admin process from the image, which the deploying machine calls" : "") + ".";
   }
 
   /// The text in lines of at most 120 characters
@@ -500,7 +498,6 @@ public final class DeploymentDiagram {
       String id = "/subscriptions/0/resourceGroups/" + group + "/providers/" + switch (args.type) {
         case "azure-native:sql:Database" -> "Microsoft.Sql/servers/" + args.inputs.get("serverName") + "/databases/"
             + name;
-        case "azure-native:containerregistry:Registry" -> "Microsoft.ContainerRegistry/registries/" + name;
         case "azure-native:eventhub:Namespace" -> "Microsoft.EventHub/namespaces/" + name;
         default -> args.type + "/" + name;
       };
@@ -539,7 +536,6 @@ public final class DeploymentDiagram {
           "objectId", "0",
           "clientId", "0",
           "fullyQualifiedDomainName", "server.database.windows.net",
-          "loginServer", "registry.azurecr.io",
           "primaryConnectionString", "Endpoint=sb://namespace.servicebus.windows.net/"));
     }
 

@@ -22,7 +22,8 @@ final class DiagramModel {
   /// @param group the name of its resource group, which also holds its Key Vault
   /// @param hostName the host name of its function app
   /// @param environment its environment variables but the secret ones, which may hold the URLs of other applications
-  /// @param databaseId the resource id of its database, if it has one
+  /// @param databaseId the resource id of its database, if it has one, which its migrate admin process migrates in a
+  ///     function app of its own
   record App(
       String name,
       String image,
@@ -34,9 +35,6 @@ final class DiagramModel {
 
   /// A [SqlDatabase]
   record Database(String name, String group, String server, String database, String databaseId) {}
-
-  /// A [ContainerRegistry]
-  record Registry(String name, String group, String registry) {}
 
   /// An [EventHubs] namespace
   record EventHubs(String name, String group, String namespace, List<String> eventHubs, String namespaceId) {}
