@@ -659,19 +659,23 @@ that it can't drift from what is deployed. It runs the program with the configur
 which create nothing: drawing needs neither Azure nor Docker, and `FunctionsApp` neither inspects nor exports its image
 then. It shows:
 
-- a box for each resource group, with what the component creates in it: a function app and its Key Vault, and the
-  function app of its migrate admin process for an application with a database, the SQL server with its database, the
-  virtual network with its subnets, or the Event Hubs namespace with its event hubs. A database, network or namespace
-  of another stack, given by its resource id, is shown too. The private endpoint of a server is drawn in its subnet.
+- what the components create: the function app of each application and its Key Vault, and the function app of its
+  migrate admin process for an application with a database, the SQL server with its database, and the Event Hubs
+  namespace with its event hubs. A database, network or namespace of another stack, given by its resource id, is shown
+  too, and says so.
+- each virtual network as a boundary around its subnets, and each subnet around what is deployed into it: the function
+  apps integrated with the network in the subnet of function apps, and the private endpoints of SQL servers in the
+  subnet of private endpoints. What isn't in the network, such as a Key Vault, an SQL server or an application not
+  integrated with it, is drawn outside it. As a function app in a network is in the resource group of its application,
+  not in that of the network, the resource groups aren't drawn as boxes: the legend says which resources share one.
 - on each function app, its deployment package, named after the image it is built from, and marked `migrate` for the
   migrate admin process.
 - the communication paths: HTTPS from an application to each one whose URL is in its environment (`outputs` or
   `variables`, not `secrets`), TDS from each application with a database, and from its migrate admin process, to the SQL
-  server, or to its private endpoint, for an application in its network, and from there on to the server, outbound
-  paths from the function apps integrated with a network to its subnet of function apps, and Kafka to the namespace
-  from each application with an `EventHubsAccess` of its name.
+  server, or to its private endpoint, for an application in its network, and from there on to the server, and Kafka to
+  the namespace from each application with an `EventHubsAccess` of its name.
 - a note on the SQL server with its firewall rules, private endpoint and authentication, and a legend saying which
-  paths reach public endpoints.
+  paths reach public endpoints, and that a function app in a subnet sends its outbound traffic through it.
 
 The icons are Microsoft's [Azure architecture icons](https://learn.microsoft.com/azure/architecture/icons/), V25, which
 their terms allow in architecture diagrams and documentation, unchanged. The SVG embeds them, and its lines and text

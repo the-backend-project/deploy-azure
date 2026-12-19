@@ -45,34 +45,36 @@ public class DeploymentDiagramTest {
   }
 
   @Test
-  void theResourcesOfEachComponentAreInAResourceGroupOfTheirOwn() {
+  void eachComponentGivesItsNodes() {
     String plantUml = DeploymentDiagram.of(DeploymentDiagramTest::program)
         .configuration("shop", "dev", Map.of())
         .plantUml();
 
     assertThat(plantUml)
         .contains("""
-              rectangle "resource group" <<group>> as identity_provider_group {
+            node "Azure" <<cloud>> as azure {
+              together {
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider**\\n----\\n<<artifact>> identity-provider" <<function app>> as identity_provider
-                node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as identity_provider_vault
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider-migrate**\\n----\\n<<artifact>> identity-provider migrate" <<function app>> as identity_provider_migrate
+                node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as identity_provider_vault
               }
             """)
         .contains("<<artifact>> shop-api\" <<function app>> as shop_api\n")
         .doesNotContain("registry")
         .contains("""
-                node "<img:azure/Event-Hubs.svg{scale=2}>\\n**shop-events**" <<Event Hubs namespace>> as shop_events {
-                  queue "orders" <<event hub>> as shop_events_hub1
-                  queue "payments" <<event hub>> as shop_events_hub2
-                }
+              node "<img:azure/Event-Hubs.svg{scale=2}>\\n**shop-events**" <<Event Hubs namespace>> as shop_events {
+                queue "orders" <<event hub>> as shop_events_hub1
+                queue "payments" <<event hub>> as shop_events_hub2
+              }
             """)
         .contains("""
-              rectangle "resource group" <<group>> as shop_db_group {
-                node "<img:azure/SQL-Server.svg{scale=2}>\\n**shop-db**" <<SQL server>> as shop_db {
-                  database "<img:azure/SQL-Database.svg{scale=2}>\\n**shop-db**" <<database>> as shop_db_database
-                }
+              node "<img:azure/SQL-Server.svg{scale=2}>\\n**shop-db**" <<SQL server>> as shop_db {
+                database "<img:azure/SQL-Database.svg{scale=2}>\\n**shop-db**" <<database>> as shop_db_database
               }
-            """);
+            """)
+        .doesNotContain("<<group>>", "\" <<virtual network>>");
+    assertThat(legend(plantUml)).contains("The function apps of an application and its Key Vault are in a resource "
+        + "group of their own, and so is each SQL server and Event Hubs namespace.");
   }
 
   @Test
@@ -104,9 +106,8 @@ public class DeploymentDiagramTest {
 
     assertThat(plantUml)
         .contains("""
-              rectangle "resource group of another stack" <<group>> as shared_dbabcd_group {
-                node "<img:azure/SQL-Server.svg{scale=2}>\\n**shared-dbabcd**" <<SQL server>> as shared_dbabcd {
-                  database "<img:azure/SQL-Database.svg{scale=2}>\\n**shared**" <<database>> as shared_dbabcd_database
+              node "<img:azure/SQL-Server.svg{scale=2}>\\n**shared-dbabcd**\\n//of another stack//" <<SQL server>> as shared_dbabcd {
+                database "<img:azure/SQL-Database.svg{scale=2}>\\n**shared**" <<database>> as shared_dbabcd_database
             """)
         .contains("""
             note bottom of shop_db
@@ -117,7 +118,6 @@ public class DeploymentDiagramTest {
             """)
         .contains("""
             note bottom of shared_dbabcd
-              Of another stack
               Firewall: the deploying machine
               Microsoft Entra authentication only
             end note
@@ -196,21 +196,32 @@ public class DeploymentDiagramTest {
   }
 
   @Test
-  void theVirtualNetworkHasItsSubnetsAndThePrivateEndpointOfTheServer() {
+  void theFunctionAppsAndThePrivateEndpointAreInTheSubnetsOfTheVirtualNetwork() {
     String plantUml = DeploymentDiagram.of(DeploymentDiagramTest::networkProgram)
         .configuration("shop", "dev", Map.of())
         .plantUml();
 
     assertThat(plantUml)
         .contains("""
-              rectangle "resource group" <<group>> as shop_network_group {
-                node "<img:azure/Virtual-Networks.svg{scale=2}>\\n**shop-network**\\n10.0.0.0/16" <<virtual network>> as shop_network {
-                  rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as shop_network_functions
-                  rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nprivate-endpoints\\n10.0.4.0/24" <<subnet>> as shop_network_private_endpoints {
-                    node "<img:azure/Private-Endpoints.svg{scale=1.5}>\\nshop-db" <<private endpoint>> as shop_db_endpoint
-                  }
+            node "Azure" <<cloud>> as azure {
+              node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as shop_api_vault
+              node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as stub_vault
+              together {
+                node "<img:azure/Function-Apps.svg{scale=2}>\\n**reports**\\n----\\n<<artifact>> reports" <<function app>> as reports
+                node "<img:azure/Function-Apps.svg{scale=2}>\\n**reports-migrate**\\n----\\n<<artifact>> reports migrate" <<function app>> as reports_migrate
+                node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as reports_vault
+              }
+              rectangle "<img:azure/Virtual-Networks.svg{scale=2}>\\n**shop-network**\\n10.0.0.0/16" <<virtual network>> as shop_network {
+                rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as shop_network_functions {
+                  node "<img:azure/Function-Apps.svg{scale=2}>\\n**shop-api**\\n----\\n<<artifact>> shop-api" <<function app>> as shop_api
+                  node "<img:azure/Function-Apps.svg{scale=2}>\\n**shop-api-migrate**\\n----\\n<<artifact>> shop-api migrate" <<function app>> as shop_api_migrate
+                  node "<img:azure/Function-Apps.svg{scale=2}>\\n**stub**\\n----\\n<<artifact>> stub" <<function app>> as stub
+                }
+                rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nprivate-endpoints\\n10.0.4.0/24" <<subnet>> as shop_network_private_endpoints {
+                  node "<img:azure/Private-Endpoints.svg{scale=1.5}>\\nshop-db" <<private endpoint>> as shop_db_endpoint
                 }
               }
+              node "<img:azure/SQL-Server.svg{scale=2}>\\n**shop-db**" <<SQL server>> as shop_db {
             """)
         .contains("""
             note bottom of shop_db
@@ -218,22 +229,22 @@ public class DeploymentDiagramTest {
               Private endpoint in shop-network
               Microsoft Entra authentication only
             end note
-            """)
-        .contains("A function app integrated with a virtual network sends its outbound traffic");
+            """);
+    assertThat(legend(plantUml))
+        .contains("A function app in a subnet of a virtual network sends its outbound traffic through the subnet")
+        .contains("and so is each SQL server and virtual network.");
     // The application outside the network reaches the server at its public endpoint, which lets it through only if it
-    // is the deploying machine
+    // is the deploying machine. Being in the subnet of function apps says that a function app's outbound traffic goes
+    // through it, without a path to it.
     assertThat(plantUml.lines().filter(l -> l.contains("->") || l.contains("..>")).toList()).containsExactly(
-        "shop_api -right-> shop_api_vault",
-        "stub -right-> stub_vault",
+        "shop_api -down-> shop_api_vault",
+        "stub -down-> stub_vault",
         "reports -right-> reports_vault",
         "shop_api --> shop_db_endpoint : TDS",
         "shop_api_migrate --> shop_db_endpoint : TDS",
         "reports --> shop_db : TDS",
         "reports_migrate --> shop_db : TDS",
-        "shop_db_endpoint --> shop_db : Private Link",
-        "shop_api ..> shop_network_functions : outbound",
-        "shop_api_migrate ..> shop_network_functions : outbound",
-        "stub ..> shop_network_functions : outbound"
+        "shop_db_endpoint --> shop_db : Private Link"
     );
   }
 
@@ -259,13 +270,17 @@ public class DeploymentDiagramTest {
         .plantUml();
 
     assertThat(plantUml.lines().filter(l -> l.contains("->") || l.contains("..>")).toList()).containsExactly(
-        "hello_world -right-> hello_world_vault",
+        "hello_world -down-> hello_world_vault",
         "hello_world --> hello_world_db_endpoint : TDS",
         "hello_world_migrate --> hello_world_db_endpoint : TDS",
-        "hello_world_db_endpoint --> hello_world_db : Private Link",
-        "hello_world ..> hello_world_network_functions : outbound",
-        "hello_world_migrate ..> hello_world_network_functions : outbound"
+        "hello_world_db_endpoint --> hello_world_db : Private Link"
     );
+    assertThat(plantUml).contains("""
+            rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as hello_world_network_functions {
+              node "<img:azure/Function-Apps.svg{scale=2}>\\n**hello-world**\\n----\\n<<artifact>> hello-world-api" <<function app>> as hello_world
+              node "<img:azure/Function-Apps.svg{scale=2}>\\n**hello-world-migrate**\\n----\\n<<artifact>> hello-world-api migrate" <<function app>> as hello_world_migrate
+            }
+        """);
   }
 
   @Test
@@ -278,8 +293,19 @@ public class DeploymentDiagramTest {
         .plantUml();
 
     assertThat(plantUml)
-        .contains("rectangle \"resource group of another stack\" <<group>> as shared_networkabcd_group {")
-        .contains("stub ..> shared_networkabcd_functions : outbound");
+        .contains("""
+              rectangle "<img:azure/Virtual-Networks.svg{scale=2}>\\n**shared-networkabcd**\\n10.0.0.0/16\\n//of another stack//" <<virtual network>> as shared_networkabcd {
+                rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as shared_networkabcd_functions {
+                  node "<img:azure/Function-Apps.svg{scale=2}>\\n**stub**\\n----\\n<<artifact>> stub" <<function app>> as stub
+                }
+            """)
+        .doesNotContain("..>");
+  }
+
+  /// The legend of the diagram, in one line
+  private static String legend(String plantUml) {
+    return plantUml.substring(plantUml.indexOf("legend bottom\n"), plantUml.indexOf("endlegend"))
+        .replace("\n  ", " ");
   }
 
   @Test
