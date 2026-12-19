@@ -42,20 +42,22 @@ import tools.jackson.databind.json.JsonMapper;
 /// A UML deployment diagram of what a Pulumi program's components create, drawn from the program rather than by hand,
 /// so that it can't drift from what is deployed. The program is run with the configuration of a stack under Pulumi's
 /// mocks, which create nothing and need neither Azure nor Docker: a [FunctionsApp] then neither inspects nor exports its
-/// image. The components, [FunctionsApp], [SqlDatabase], [EventHubs] and [EventHubsAccess], each tell what they
-/// create, and the diagram shows:
+/// image. The components, [FunctionsApp], [SqlDatabase], [VirtualNetwork], [EventHubs] and [EventHubsAccess], each
+/// tell what they create, and the diagram shows:
 ///
 /// - **Resource groups**, a box for each, holding the resources a component creates in it: a function app and its Key
 ///   Vault, and, for an application with a database, the function app of its migrate admin process, an SQL server
-///   with its database, or an Event Hubs namespace with its event hubs.
+///   with its database, a virtual network with its subnets, and the private endpoints of SQL servers in them, or an
+///   Event Hubs namespace with its event hubs.
 /// - **Artifacts**: on each function app, its deployment package, named after the image it is built from.
 /// - **Communication paths**: HTTPS from an application to each other one whose URL it is given in its environment,
-///   TDS from each application with a database, and from its migrate admin process, to the SQL server, and Kafka to
-///   the Event Hubs namespace from each
+///   TDS from each application with a database, and from its migrate admin process, to the SQL server, or to its
+///   private endpoint, which leads on to the server, an outbound path from each function app integrated with a
+///   virtual network to its subnet of function apps, and Kafka to the Event Hubs namespace from each
 ///   application with an [EventHubsAccess] of its name. A database or namespace of another stack, which a program
 ///   gives by its resource id, is drawn in a resource group of its own too.
-/// - **Network**: a note on each SQL server with its firewall rules and its authentication, and a legend saying that
-///   the paths go to public endpoints, as there is no virtual network.
+/// - **Network**: a note on each SQL server with its firewall rules and its authentication, and a legend saying which
+///   paths go to public endpoints and which stay in a virtual network.
 ///
 /// The icons are Microsoft's [Azure architecture icons](https://learn.microsoft.com/azure/architecture/icons/), V25,
 /// whose terms permit their use, unchanged, in architecture diagrams and documentation.
@@ -64,7 +66,9 @@ import tools.jackson.databind.json.JsonMapper;
 /// the application's to add, with [#outside(String)]. Their paths reach the nodes of the diagram by their aliases: a
 /// function app's is the name of its application, with `_` for `-`, as in `identity_provider`, its Key Vault's that
 /// with `_vault` added, and the function app of its migrate admin process's that with `_migrate` added. An SQL
-/// server's or a namespace's is the name of its component the same way, or, for one of another stack, its own name.
+/// server's, a virtual network's or a namespace's is the name of its component the same way, or, for one of another
+/// stack, its own name. A private endpoint's is that of its server with `_endpoint` added, and a subnet's that of its
+/// network with `_functions` or `_private_endpoints` added.
 ///
 /// A program draws its diagram in a mode of its own, beside the one Pulumi runs, as [Main] does:
 ///
@@ -80,7 +84,8 @@ public final class DeploymentDiagram {
 
   /// The icons, in the resources next to this class, by the names the PlantUML gives them in `azure/`
   private static final List<String> ICONS = List.of(
-      "Function-Apps.svg", "Key-Vaults.svg", "SQL-Server.svg", "SQL-Database.svg", "Event-Hubs.svg");
+      "Function-Apps.svg", "Key-Vaults.svg", "SQL-Server.svg", "SQL-Database.svg", "Event-Hubs.svg",
+      "Virtual-Networks.svg", "Subnet.svg", "Private-Endpoints.svg");
 
   /// The colours of the diagram in a dark theme, as the diagrams of the backend project's `diagram` library have
   /// them. PlantUML gives the colours in `style` attributes, which only `!important` overrides.
@@ -197,6 +202,7 @@ public final class DeploymentDiagram {
   private record Model(
       List<DiagramModel.App> apps,
       List<DiagramModel.Database> databases,
+      List<DiagramModel.Network> networks,
       List<DiagramModel.EventHubs> eventHubs,
       List<DiagramModel.EventHubsAccess> eventHubsAccess
   ) {}
@@ -224,6 +230,7 @@ public final class DeploymentDiagram {
       return new Model(
           values(resources, FunctionsApp.class, FunctionsApp::diagram),
           values(resources, SqlDatabase.class, SqlDatabase::diagram),
+          values(resources, VirtualNetwork.class, VirtualNetwork::diagram),
           values(resources, EventHubs.class, EventHubs::diagram),
           values(resources, EventHubsAccess.class, EventHubsAccess::diagram)
       );
@@ -328,6 +335,11 @@ public final class DeploymentDiagram {
           BackgroundColor transparent
           BorderColor #8A8A8A
         }
+        skinparam rectangle<<subnet>> {
+          BackgroundColor transparent
+          BorderColor #8A8A8A
+          FontStyle normal
+        }
         hide <<group>> stereotype
         skinparam rectangle<<group>> {
           BackgroundColor transparent
@@ -343,10 +355,21 @@ public final class DeploymentDiagram {
     Map<String, Server> servers = new LinkedHashMap<>();
     for (DiagramModel.Database database : model.databases())
       servers.put(database.databaseId(), new Server(alias(database.name()), database.group(), database.server(),
-          database.database(), false));
+          database.database(), false, database.virtualNetworkId()));
     for (DiagramModel.App app : model.apps())
       app.databaseId().ifPresent(id -> servers.computeIfAbsent(id, _ -> new Server(alias(SqlDatabase.serverName(id)),
-          SqlDatabase.resourceGroup(id), SqlDatabase.serverName(id), SqlDatabase.databaseName(id), true)));
+          SqlDatabase.resourceGroup(id), SqlDatabase.serverName(id), SqlDatabase.databaseName(id), true,
+          Optional.empty())));
+    // The virtual networks by their resource ids, those of other stacks included
+    Map<String, Network> networks = new LinkedHashMap<>();
+    for (DiagramModel.Network network : model.networks())
+      networks.put(network.virtualNetworkId(), new Network(alias(network.name()), network.network(), false));
+    Stream.concat(
+            model.apps().stream().map(DiagramModel.App::virtualNetworkId),
+            servers.values().stream().map(Server::virtualNetworkId))
+        .flatMap(Optional::stream)
+        .forEach(id -> networks.computeIfAbsent(id, _ -> new Network(alias(VirtualNetwork.networkName(id)),
+            VirtualNetwork.networkName(id), true)));
     Map<String, Namespace> namespaces = new LinkedHashMap<>();
     for (DiagramModel.EventHubs eventHubs : model.eventHubs())
       namespaces.put(eventHubs.namespaceId(), new Namespace(alias(eventHubs.name()), eventHubs.group(),
@@ -387,6 +410,32 @@ public final class DeploymentDiagram {
       }
       out.append("  }\n");
     }
+    for (Map.Entry<String, Network> entry : networks.entrySet()) {
+      Network network = entry.getValue();
+      out.append("  rectangle \"").append(groupLabel(network.otherStack())).append("\" <<group>> as ")
+          .append(network.alias()).append("_group {\n")
+          .append("    node \"<img:azure/Virtual-Networks.svg{scale=2}>\\n**").append(network.name())
+          .append("**\\n").append(VirtualNetwork.ADDRESS_SPACE).append("\" <<virtual network>> as ")
+          .append(network.alias()).append(" {\n");
+      for (Map.Entry<String, String> subnet : VirtualNetwork.subnets()) {
+        out.append("      rectangle \"<img:azure/Subnet.svg{scale=1.5}>\\n").append(subnet.getKey()).append("\\n")
+            .append(subnet.getValue()).append("\" <<subnet>> as ").append(network.alias()).append('_')
+            .append(alias(subnet.getKey()));
+        List<Server> endpoints = subnet.getKey().equals(VirtualNetwork.PRIVATE_ENDPOINTS_SUBNET)
+            ? servers.values().stream().filter(v -> v.virtualNetworkId().equals(Optional.of(entry.getKey()))).toList()
+            : List.of();
+        if (endpoints.isEmpty()) {
+          out.append('\n');
+        } else {
+          out.append(" {\n");
+          for (Server server : endpoints)
+            out.append("        node \"<img:azure/Private-Endpoints.svg{scale=1.5}>\\n").append(server.name())
+                .append("\" <<private endpoint>> as ").append(server.alias()).append("_endpoint\n");
+          out.append("      }\n");
+        }
+      }
+      out.append("    }\n  }\n");
+    }
     for (Server server : servers.values())
       out.append("  rectangle \"").append(groupLabel(server.otherStack())).append("\" <<group>> as ")
           .append(server.alias()).append("_group {\n")
@@ -407,9 +456,25 @@ public final class DeploymentDiagram {
         if (other != app && app.environment().values().stream().anyMatch(v -> v.contains("//" + other.hostName())))
           out.append(alias(app.name())).append(" --> ").append(alias(other.name())).append(" : HTTPS\n");
     for (DiagramModel.App app : model.apps())
-      app.databaseId().ifPresent(id ->
-          out.append(alias(app.name())).append(" --> ").append(servers.get(id).alias()).append(" : TDS\n")
-              .append(alias(app.name())).append("_migrate --> ").append(servers.get(id).alias()).append(" : TDS\n"));
+      app.databaseId().ifPresent(id -> {
+        // An application in the network of the server's private endpoint reaches the server there
+        Server server = servers.get(id);
+        boolean privately = server.virtualNetworkId().isPresent()
+            && server.virtualNetworkId().equals(app.virtualNetworkId());
+        String target = server.alias() + (privately ? "_endpoint" : "");
+        out.append(alias(app.name())).append(" --> ").append(target).append(" : TDS\n")
+            .append(alias(app.name())).append("_migrate --> ").append(target).append(" : TDS\n");
+      });
+    for (Server server : servers.values())
+      if (server.virtualNetworkId().isPresent())
+        out.append(server.alias()).append("_endpoint --> ").append(server.alias()).append(" : Private Link\n");
+    for (DiagramModel.App app : model.apps())
+      app.virtualNetworkId().ifPresent(id -> {
+        String subnet = networks.get(id).alias() + "_" + alias(VirtualNetwork.FUNCTIONS_SUBNET);
+        out.append(alias(app.name())).append(" ..> ").append(subnet).append(" : outbound\n");
+        if (app.databaseId().isPresent())
+          out.append(alias(app.name())).append("_migrate ..> ").append(subnet).append(" : outbound\n");
+      });
     Set<String> appNames = new HashSet<>(model.apps().stream().map(DiagramModel.App::name).toList());
     for (DiagramModel.EventHubsAccess access : model.eventHubsAccess())
       if (appNames.contains(access.name()))
@@ -418,7 +483,7 @@ public final class DeploymentDiagram {
 
     for (Server server : servers.values()) {
       Set<String> firewall = new LinkedHashSet<>();
-      if (!server.otherStack())
+      if (!server.otherStack() && server.virtualNetworkId().isEmpty())
         firewall.add("Azure services");
       if (model.apps().stream().anyMatch(a -> a.databaseId().map(servers::get).orElse(null) == server))
         firewall.add("the deploying machine");
@@ -427,15 +492,26 @@ public final class DeploymentDiagram {
         out.append("  Of another stack\n");
       if (!firewall.isEmpty())
         out.append("  Firewall: ").append(String.join(",\n  and ", firewall)).append('\n');
+      server.virtualNetworkId().ifPresent(id ->
+          out.append("  Private endpoint in ").append(networks.get(id).name()).append('\n'));
       out.append("  Microsoft Entra authentication only\nend note\n");
     }
 
-    out.append("\nlegend bottom\n").append(wrap(legend(!servers.isEmpty(), !namespaces.isEmpty())))
+    out.append("\nlegend bottom\n").append(wrap(legend(!servers.isEmpty(), !namespaces.isEmpty(), !networks.isEmpty())))
         .append("endlegend\n@enduml\n");
     return out.toString();
   }
 
-  private record Server(String alias, String group, String name, String database, boolean otherStack) {}
+  private record Server(
+      String alias,
+      String group,
+      String name,
+      String database,
+      boolean otherStack,
+      Optional<String> virtualNetworkId
+  ) {}
+
+  private record Network(String alias, String name, boolean otherStack) {}
 
   private record Namespace(String alias, String group, String name, List<String> eventHubs, boolean otherStack) {}
 
@@ -443,13 +519,18 @@ public final class DeploymentDiagram {
     return otherStack ? "resource group of another stack" : "resource group";
   }
 
-  private static String legend(boolean tds, boolean kafka) {
-    return "A path leads from the node that connects, to a public endpoint: there is no virtual network. HTTPS paths "
-        + "reach the URL of a function app" + (tds ? ", TDS paths the SQL server on port 1433" : "")
-        + (kafka ? ", Kafka paths the Event Hubs namespace on port 9093" : "") + ". The artifact of a function app is "
-        + "the deployment package built from the image of its name, which the Functions host runs as a custom handler, "
-        + "with the secrets it reads from the Key Vault beside it" + (tds ? ", or, marked migrate, the package running "
-        + "the migrate admin process from the image, which the deploying machine calls" : "") + ".";
+  private static String legend(boolean tds, boolean kafka, boolean network) {
+    String paths = "HTTPS paths reach the URL of a function app" + (tds ? ", TDS paths the SQL server on port 1433" : "")
+        + (kafka ? ", Kafka paths the Event Hubs namespace on port 9093" : "") + ".";
+    String reach = network
+        ? "A path leads from the node that connects. A function app integrated with a virtual network sends its "
+            + "outbound traffic through its subnet of function apps, and a TDS path to a private endpoint stays in the "
+            + "network, which resolves the server's name to the endpoint. The other paths reach public endpoints. "
+        : "A path leads from the node that connects, to a public endpoint: there is no virtual network. ";
+    return reach + paths + " The artifact of a function app is the deployment package built from the image of its "
+        + "name, which the Functions host runs as a custom handler, with the secrets it reads from the Key Vault beside "
+        + "it" + (tds ? ", or, marked migrate, the package running the migrate admin process from the image, which the "
+        + "deploying machine calls" : "") + ".";
   }
 
   /// The text in lines of at most 120 characters
@@ -499,6 +580,7 @@ public final class DeploymentDiagram {
         case "azure-native:sql:Database" -> "Microsoft.Sql/servers/" + args.inputs.get("serverName") + "/databases/"
             + name;
         case "azure-native:eventhub:Namespace" -> "Microsoft.EventHub/namespaces/" + name;
+        case "azure-native:network:VirtualNetwork" -> "Microsoft.Network/virtualNetworks/" + name;
         default -> args.type + "/" + name;
       };
       switch (args.type) {

@@ -101,6 +101,9 @@ import java.util.stream.Stream;
 /// The secret environment variables of the application, see [FunctionsAppArgs.Environment#secrets()], are kept in a
 /// Key Vault of its own, and its app settings refer to them, see [SecretVault].
 ///
+/// The function apps may be integrated with a [VirtualNetwork], see [FunctionsAppArgs#virtualNetworkId()], which they
+/// then send their outbound traffic through, and reach a database with a private endpoint in.
+///
 /// What the application writes to stdout is collected by Application Insights, and the events it writes for
 /// monitoring raise alerts in Azure Monitor by their severity, see [EventAlert].
 public class FunctionsApp extends ComponentResource {
@@ -254,8 +257,8 @@ public class FunctionsApp extends ComponentResource {
               .serverName(serverName)
               .build())
           .applyValue(GetServerResult::fullyQualifiedDomainName);
-      // The server's rule letting through Azure services is the database's, while each application lets the machine
-      // deploying it through, which may be another one for each
+      // The server's rule letting through Azure services, or its private endpoint, is the database's, while each
+      // application lets the machine deploying it through, which may be another one for each
       var allowDeployer = new FirewallRule(name + "-deployer", FirewallRuleArgs.builder()
           .resourceGroupName(databaseGroup)
           .serverName(serverName)
@@ -319,7 +322,7 @@ public class FunctionsApp extends ComponentResource {
     if (args.alerts().frequency() > 0)
       EventAlert.createAll(name, group.name(), insights.id(), args.alerts().emails(), args.alerts().frequency(), child());
     if (migration != null)
-      deployDependencies.add(migrate(name, group.name(), insights, migration));
+      deployDependencies.add(migrate(name, group.name(), insights, migration, args.virtualNetworkId()));
     var plan = new AppServicePlan(name, AppServicePlanArgs.builder()
         .resourceGroupName(group.name())
         .kind("functionapp")
@@ -341,7 +344,7 @@ public class FunctionsApp extends ComponentResource {
         .map(s -> NameValuePairArgs.builder().name(s.getKey()).value(s.getValue()).build())
         .toList());
 
-    var app = new WebApp(name, WebAppArgs.builder()
+    var appArgs = WebAppArgs.builder()
         .name(appName.appName())
         .resourceGroupName(group.name())
         .kind("functionapp,linux")
@@ -374,8 +377,10 @@ public class FunctionsApp extends ComponentResource {
                 .instanceMemoryMB(args.scale().instanceMemory())
                 .maximumInstanceCount(args.scale().maximumInstanceCount())
                 .build())
-            .build())
-        .build(), child(vault.access()));
+            .build());
+    if (args.virtualNetworkId() != null)
+      appArgs.virtualNetworkSubnetId(args.virtualNetworkId().applyValue(VirtualNetwork::functionsSubnetId));
+    var app = new WebApp(name, appArgs.build(), child(vault.access()));
     deployDependencies.add(storageAccess(name + "-storage", storage, app));
 
     new Command(name + "-deploy-package", CommandArgs.builder()
@@ -398,8 +403,11 @@ public class FunctionsApp extends ComponentResource {
     Output<Optional<String>> databaseId = db == null
         ? Output.of(Optional.empty())
         : db.databaseId().applyValue(Optional::of);
-    this.diagram = Output.tuple(group.name(), appHostName, environment(appEnvironment), databaseId).applyValue(t ->
-        new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4));
+    Output<Optional<String>> virtualNetworkId = args.virtualNetworkId() == null
+        ? Output.of(Optional.empty())
+        : args.virtualNetworkId().applyValue(Optional::of);
+    this.diagram = Output.tuple(group.name(), appHostName, environment(appEnvironment), databaseId, virtualNetworkId)
+        .applyValue(t -> new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4, t.t5));
     Map<String, Output<?>> outputs = new LinkedHashMap<>();
     outputs.put("url", url);
     outputs.put("resourceGroupName", resourceGroupName);
@@ -468,7 +476,8 @@ public class FunctionsApp extends ComponentResource {
   /// that of the application, and lets only the deploying machine through.
   ///
   /// @return the run of the migrate admin process, which the deployment of the application waits for
-  private Command migrate(String name, Output<String> group, Component insights, Migration migration) {
+  private Command migrate(String name, Output<String> group, Component insights, Migration migration,
+      Output<String> virtualNetworkId) {
     String migrateName = name + "-migrate";
     var storage = storageAccount(storageName(name, "mig"), group);
     var packages = new BlobContainer(migrateName + "-packages", BlobContainerArgs.builder()
@@ -485,7 +494,7 @@ public class FunctionsApp extends ComponentResource {
     settings.add(setting("AzureWebJobsStorage__accountName", storage.name()));
     settings.add(setting("APPLICATIONINSIGHTS_CONNECTION_STRING", insights.connectionString()));
     migration.environment().forEach((key, value) -> settings.add(setting(key, value)));
-    var app = new WebApp(migrateName, WebAppArgs.builder()
+    var appArgs = WebAppArgs.builder()
         .resourceGroupName(group)
         .kind("functionapp,linux")
         .serverFarmId(plan.id())
@@ -523,8 +532,10 @@ public class FunctionsApp extends ComponentResource {
                 .instanceMemoryMB(512)
                 .maximumInstanceCount(1)
                 .build())
-            .build())
-        .build(), child());
+            .build());
+    if (virtualNetworkId != null)
+      appArgs.virtualNetworkSubnetId(virtualNetworkId.applyValue(VirtualNetwork::functionsSubnetId));
+    var app = new WebApp(migrateName, appArgs.build(), child());
     var storageAccess = storageAccess(migrateName + "-storage", storage, app);
     var deploy = new Command(migrateName + "-deploy-package", CommandArgs.builder()
         .create(shell(List.of("az", "functionapp", "deployment", "source", "config-zip", "--resource-group",

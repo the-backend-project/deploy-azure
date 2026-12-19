@@ -18,10 +18,11 @@ does that for an application without a database, and no more (see [Building and 
 
 The application's resources are created in a resource group of their own. Those marked † are created only for an
 application with a database, which is configured with `database` (see [The database](#the-database)). Those marked ‡ may be shared by several applications, each deployed by a stack of its own, and are created by the stack
-unless it is given those of another stack (see [Sharing a database](#sharing-a-database)):
+unless it is given those of another stack (see [Sharing a database](#sharing-a-database) and
+[The virtual network](#the-virtual-network)):
 
 - ‡ An Azure SQL server with a serverless database, in a resource group of their own, and a firewall rule letting
-  through Azure services. The server allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
+  through Azure services, or, in a virtual network, a private endpoint in it instead. The server allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
   only, so there are no passwords. Its administrator is the user or service principal the Azure CLI is logged in as.
   Each application has a schema, a role and users of its own in the database.
 - † A firewall rule of the application on the database server, letting through the deploying machine.
@@ -42,6 +43,8 @@ unless it is given those of another stack (see [Sharing a database](#sharing-a-d
   are addresses to send them to.
 - Optionally, an Event Hubs namespace with event hubs, which the application produces records to and consumes records
   from with the Kafka protocol, in a resource group of its own. See [Kafka on Event Hubs](#kafka-on-event-hubs).
+- ‡ Optionally, a virtual network, which the function apps send their outbound traffic through, and reach the
+  database in, in a resource group of its own. See [The virtual network](#the-virtual-network).
 
 Deploying then runs three steps:
 
@@ -153,7 +156,7 @@ The apps of the backend project write these lines with its `JsonLinesListener` (
   ```shell
   for namespace in Microsoft.Sql Microsoft.Web Microsoft.Storage Microsoft.ManagedIdentity \
       Microsoft.OperationalInsights Microsoft.Insights \
-      Microsoft.EventHub; do
+      Microsoft.EventHub Microsoft.Network Microsoft.App; do
     az provider register --namespace "$namespace" --wait
   done
   ```
@@ -342,6 +345,59 @@ The function app has no `DATABASE_*` app settings, the package is deployed witho
 migration, and the stack has no outputs `databaseServer` and `databaseName`. The settings of the database, from
 `migrateArgs` to `databaseId` and `deployerIp` in [Configuration](#configuration), are ignored.
 
+### The virtual network
+
+By default, the function apps reach the database server at its public endpoint, which its firewall rule for Azure
+services lets through: the resources of every Azure customer, not only the stack's. With `virtualNetwork`, the stack
+creates a virtual network instead, which only the stack's own function apps reach the database in:
+
+```shell
+pulumi config set virtualNetwork true
+```
+
+The stack then creates, in a resource group of its own, and exports as `virtualNetworkId`:
+
+- **A virtual network**, `10.0.0.0/16`, with two subnets.
+- **A subnet for the function apps**, `functions`, `10.0.0.0/22`, delegated to `Microsoft.App/environments`, which
+  the function apps of the application and of its migrate admin process are integrated with
+  ([virtual network integration](https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan#virtual-network-integration)).
+  A function app on Flex Consumption sends all its outbound traffic through it. It keeps reaching the internet, as a
+  delegated subnet keeps the outbound access of its service, so it needs no NAT gateway. Each instance of a function
+  app takes an address of the subnet, which has room for a thousand.
+- **A subnet for private endpoints**, `private-endpoints`, `10.0.4.0/24`.
+- **A private DNS zone**, `privatelink.database.windows.net`, linked to the network.
+
+A database the stack creates then gets a
+[private endpoint](https://learn.microsoft.com/azure/azure-sql/database/private-endpoint-overview) in the subnet of
+private endpoints, which the private DNS zone resolves the host name of the server to, in the network only. The
+server has no firewall rule for Azure services, so it takes connections from the network, and at its public endpoint
+from the deploying machines only, which provision the database (see [Who runs what](#who-runs-what)). The applications
+don't notice: `DATABASE_HOST` is the same host name, which resolves to the private endpoint in the network.
+
+Other stacks join the network by setting `virtualNetworkId` to its output, as with a shared database:
+
+```shell
+pulumi config set virtualNetworkId "$(pulumi stack output virtualNetworkId --stack <first stack>)"
+```
+
+The function apps of all the applications then share the subnet of function apps. A database is given its private
+endpoint by the stack which creates it, so a stack sharing the network and the database creates neither. Applications
+sharing a database with a private endpoint must all be in its network: the server lets no other function app through.
+An application in the network reaches a database without a private endpoint at its public endpoint, as before. The
+stack which created the network must be destroyed after those integrated with it.
+
+The network takes the database off the public network for Azure, but not the rest: the function apps keep their public
+HTTPS endpoints, which callers outside Azure need, and the Key Vaults, storage accounts and Event Hubs namespaces
+keep theirs, protected by Microsoft Entra authentication and Azure RBAC, or, for Event Hubs, the keys of its
+authorization rules. Private endpoints for them are possible, at a price each (see below), and not set up.
+
+**What it costs.** The virtual network, its subnets and the integration of the function apps cost nothing. The
+private endpoint costs $0.01 an hour, about $7.30 a month, and $0.01 for each GB through it each way, and the private
+DNS zone $0.50 a month and $0.40 for each million queries. A stack with the network and a database, or the stacks
+sharing them, pay about $8 a month more than without. These are the pay-as-you-go list prices in US dollars for
+`swedencentral` in December 2026, from the
+[Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices).
+
 ## Kafka on Event Hubs
 
 An application using the Kafka transport of [transport-kafka](https://github.com/the-backend-project/transport-kafka)
@@ -503,7 +559,7 @@ its own, which a static method named after the group starts, e.g. `FunctionsAppA
 
 | Group | Settings |
 |---|---|
-| `FunctionsAppArgs` | `image`, `workDirectory` |
+| `FunctionsAppArgs` | `image`, `workDirectory`, `virtualNetworkId` |
 | `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration, and `outputs` |
 | `Database` | `schema`, `role`, `databaseId`, which its builder `database(schema, role, databaseId)` is given, and `migrateArgs`, `deployerIp` |
 | `Scale` | `instanceMemory`, `maximumInstanceCount` |
@@ -524,7 +580,10 @@ applications given the same id share it (see [Sharing a database](#sharing-a-dat
 `collation`,
 `minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `freeLimitExhaustionBehavior`, `maxSize` and
 `administrator`, are in
-`SqlDatabaseArgs`, built with `SqlDatabaseArgs.sqlDatabaseArgs()`. The component's `databaseServer()` and
+`SqlDatabaseArgs`, built with `SqlDatabaseArgs.sqlDatabaseArgs()`, along with `virtualNetworkId`, the network the
+server gets a private endpoint in. The component `VirtualNetwork` creates the network of
+[The virtual network](#the-virtual-network), whose `virtualNetworkId()` both `FunctionsAppArgs` and `SqlDatabaseArgs`
+take. The component's `databaseServer()` and
 `databaseName()` are empty without a database. `keyVaultName()` and `keyVaultUri()` are the vault of the secrets, see
 [Secrets](#secrets).
 
@@ -601,17 +660,18 @@ which create nothing: drawing needs neither Azure nor Docker, and `FunctionsApp`
 then. It shows:
 
 - a box for each resource group, with what the component creates in it: a function app and its Key Vault, and the
-  function app of its migrate admin process for an application with a database, the SQL server with its database, or
-  the Event Hubs namespace with its event hubs. A database or namespace of another stack, given by its resource id, is
-  shown too.
+  function app of its migrate admin process for an application with a database, the SQL server with its database, the
+  virtual network with its subnets, or the Event Hubs namespace with its event hubs. A database, network or namespace
+  of another stack, given by its resource id, is shown too. The private endpoint of a server is drawn in its subnet.
 - on each function app, its deployment package, named after the image it is built from, and marked `migrate` for the
   migrate admin process.
 - the communication paths: HTTPS from an application to each one whose URL is in its environment (`outputs` or
   `variables`, not `secrets`), TDS from each application with a database, and from its migrate admin process, to the SQL
-  server, and Kafka to the namespace
+  server, or to its private endpoint, for an application in its network, and from there on to the server, outbound
+  paths from the function apps integrated with a network to its subnet of function apps, and Kafka to the namespace
   from each application with an `EventHubsAccess` of its name.
-- a note on the SQL server with its firewall rules and authentication, and a legend saying that the paths reach public
-  endpoints, as there is no virtual network.
+- a note on the SQL server with its firewall rules, private endpoint and authentication, and a legend saying which
+  paths reach public endpoints.
 
 The icons are Microsoft's [Azure architecture icons](https://learn.microsoft.com/azure/architecture/icons/), V25, which
 their terms allow in architecture diagrams and documentation, unchanged. The SVG embeds them, and its lines and text
@@ -630,8 +690,9 @@ A program of your own draws its diagram the same way, from a mode of its own bes
 aren't resources of the program, such as the callers from outside Azure and the deploying machine, are the
 application's to add, in PlantUML given to `outside`. Their paths reach the nodes of the diagram by their aliases: a
 function app's is its name with `_` for `-`, as in `identity_provider`, its Key Vault's that with `_vault` added, the
-function app of its migrate admin process's that with `_migrate` added, and an SQL server's or a namespace's the name of
-its component the same way, such as `hello_world_db`. The
+function app of its migrate admin process's that with `_migrate` added, and an SQL server's, a network's or a
+namespace's the name of its component the same way, such as `hello_world_db`. A private endpoint's is that of its
+server with `_endpoint` added, and a subnet's that of its network with `_functions` or `_private_endpoints` added. The
 diagram is drawn from the top down, so a node with a path into Azure comes above it.
 
 ```java
@@ -793,6 +854,8 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 | `kafkaBootstrapServersEnvironment` | | Environment variable set to the Kafka endpoint of the namespace, the `bootstrap.servers` of the application's Kafka clients |
 | `kafkaSaslJaasConfigEnvironment` | | Environment variable set to the `sasl.jaas.config` of the application's Kafka clients, with the connection string. It is an app setting, and secret in the stack state. |
 | `kafkaTriggers` | `[]` | Functions whose Kafka triggers deliver the records of an event hub to the application, each with `function`, `topic` and `consumerGroup`, which defaults to the function's name |
+| `virtualNetwork` | `false` | Whether the stack creates a virtual network, which the function apps are integrated with, and the database the stack creates gets a private endpoint in. See [The virtual network](#the-virtual-network). |
+| `virtualNetworkId` | | Resource id of the virtual network of another stack, its output `virtualNetworkId`, which the function apps are integrated with |
 | `deployerIp` | Looked up | Public IP address of the deploying machine, let through the database firewall, and to the function app of the migrate admin process |
 
 Structured values are set with `--path`, for example `pulumi config set --path 'environment.DATABASE_POOL_SIZE' 5`
@@ -856,9 +919,15 @@ az monitor app-insights query \
   secret is purged first with `az keyvault secret purge`.
 - **The URL is that of the function app.** The function app is named by the deployment, with a random suffix, so that
   its URL is known when its settings are. Custom domains are not set up, and `urlEnvironment` does not follow them.
-- **The database is public.** It is reachable from all of Azure and from the deploying machine, protected by its
-  firewall and Entra authentication. Virtual network integration of the function app and a private endpoint for the
-  database would avoid that, at a cost.
+- **The database is public, unless in a virtual network.** Without [the virtual network](#the-virtual-network), it is
+  reachable from all of Azure and from the deploying machine, protected by its firewall and Entra authentication. In
+  one, it is reachable from the network and the deploying machine only. The Key Vaults, storage accounts and Event
+  Hubs namespaces are public either way.
+- **The virtual network hasn't been deployed yet.** The network, the integration of the function apps and the private
+  endpoint are created as Azure's documentation describes them, and drawn by the tests, but not yet deployed. Check
+  after deploying an application with a database in a network that it and its migrate admin process reach the
+  database, and that its Key Vault references resolve and its function app reaches its storage account, now that its
+  traffic goes through the network.
 - **The deploying machine needs access.** Provisioning runs on the deploying machine, which must reach the database on
   port 1433, and which calls the function of the migrate admin process over HTTPS.
 - **A migration must finish within 200 seconds.** The function of the migrate admin process answers within an HTTP

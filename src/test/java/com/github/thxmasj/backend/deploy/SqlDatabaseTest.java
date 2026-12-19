@@ -13,7 +13,7 @@ public class SqlDatabaseTest {
   @Test
   void theDefaultsAreThoseOfTheStackConfiguration() {
     assertThat(sqlDatabaseArgs().build())
-        .isEqualTo(new SqlDatabaseArgs("Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 0, false, AUTO_PAUSE, 0, null));
+        .isEqualTo(new SqlDatabaseArgs("Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 0, false, AUTO_PAUSE, 0, null, null));
   }
 
   @Test

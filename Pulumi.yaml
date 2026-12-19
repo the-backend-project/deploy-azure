@@ -109,7 +109,15 @@ config:
     type: string
     default: ""
     description: Environment variable set to the sasl.jaas.config with the connection string, e.g. KAFKA_SASL_JAAS_CONFIG
+  virtualNetwork:
+    type: boolean
+    default: false
+    description: Whether this stack creates a virtual network, which the function apps are integrated with, and the database it creates is reached in, at a private endpoint
+  virtualNetworkId:
+    type: string
+    default: ""
+    description: Resource id of the virtual network of another stack, its output virtualNetworkId, which the function apps are integrated with
   deployerIp:
     type: string
     default: ""
-    description: Public IP address of the deploying machine, let through the database firewall. Looked up by default.
+    description: Public IP address of the deploying machine, let through the database firewall, and to the function app of the migrate admin process. Looked up by default.
