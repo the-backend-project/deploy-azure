@@ -45,19 +45,23 @@ import tools.jackson.databind.json.JsonMapper;
 /// image. The components, [FunctionsApp], [SqlDatabase], [VirtualNetwork], [EventHubs] and [EventHubsAccess], each
 /// tell what they create, and the diagram shows:
 ///
-/// - **Resource groups**, a box for each, holding the resources a component creates in it: a function app and its Key
-///   Vault, and, for an application with a database, the function app of its migrate admin process, an SQL server
-///   with its database, a virtual network with its subnets, and the private endpoints of SQL servers in them, or an
-///   Event Hubs namespace with its event hubs.
+/// - **Nodes**: the function app of each application and its Key Vault, and, for an application with a database, the
+///   function app of its migrate admin process, each SQL server with its database, and each Event Hubs namespace with
+///   its event hubs. A database, network or namespace of another stack, which a program gives by its resource id, is
+///   drawn too, and says so.
+/// - **Virtual networks**, each a boundary holding a boundary for each of its subnets, with the function apps
+///   integrated with the network in its subnet of function apps, and the private endpoints of SQL servers in its subnet
+///   of private endpoints. What isn't in a network, such as a Key Vault, is drawn outside it. The legend, rather than a
+///   box, says which resources share a resource group, as a function app in a network is in a resource group other
+///   than that of its network.
 /// - **Artifacts**: on each function app, its deployment package, named after the image it is built from.
 /// - **Communication paths**: HTTPS from an application to each other one whose URL it is given in its environment,
 ///   TDS from each application with a database, and from its migrate admin process, to the SQL server, or to its
-///   private endpoint, which leads on to the server, an outbound path from each function app integrated with a
-///   virtual network to its subnet of function apps, and Kafka to the Event Hubs namespace from each
-///   application with an [EventHubsAccess] of its name. A database or namespace of another stack, which a program
-///   gives by its resource id, is drawn in a resource group of its own too.
+///   private endpoint, which leads on to the server, and Kafka to the Event Hubs namespace from each application with
+///   an [EventHubsAccess] of its name.
 /// - **Network**: a note on each SQL server with its firewall rules and its authentication, and a legend saying which
-///   paths go to public endpoints and which stay in a virtual network.
+///   paths go to public endpoints and which stay in a virtual network, and that a function app in a subnet sends its
+///   outbound traffic through it.
 ///
 /// The icons are Microsoft's [Azure architecture icons](https://learn.microsoft.com/azure/architecture/icons/), V25,
 /// whose terms permit their use, unchanged, in architecture diagrams and documentation.
@@ -335,18 +339,16 @@ public final class DeploymentDiagram {
           BackgroundColor transparent
           BorderColor #8A8A8A
         }
-        skinparam rectangle<<subnet>> {
+        skinparam rectangle<<virtual network>> {
           BackgroundColor transparent
           BorderColor #8A8A8A
           FontStyle normal
         }
-        hide <<group>> stereotype
-        skinparam rectangle<<group>> {
+        skinparam rectangle<<subnet>> {
           BackgroundColor transparent
-          BorderColor #AAAAAA
+          BorderColor #8A8A8A
           BorderStyle dashed
           FontStyle normal
-          FontColor #666666
         }
 
         """);
@@ -380,77 +382,77 @@ public final class DeploymentDiagram {
           EventHubsAccess.namespaceName(id), List.of(), true));
 
     out.append("node \"Azure\" <<cloud>> as azure {\n");
+    // The function apps outside a virtual network, laid out together with their Key Vault, as no box holds them, and
+    // the Key Vaults of those in a network, which are reached at their public endpoints
     for (DiagramModel.App app : model.apps()) {
-      String alias = alias(app.name());
-      out.append("  rectangle \"resource group\" <<group>> as ").append(alias).append("_group {\n")
-          .append("    node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
-          .append("**\\n----\\n<<artifact>> ").append(artifact(app.image())).append("\" <<function app>> as ")
-          .append(alias).append('\n')
-          .append("    node \"<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault\" <<Key Vault>> as ").append(alias)
-          .append("_vault\n");
-      if (app.databaseId().isPresent())
-        out.append("    node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
-            .append("-migrate**\\n----\\n<<artifact>> ").append(artifact(app.image()))
-            .append(" migrate\" <<function app>> as ").append(alias).append("_migrate\n");
-      out.append("  }\n");
+      String vault = "node \"<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault\" <<Key Vault>> as "
+          + alias(app.name()) + "_vault\n";
+      if (app.virtualNetworkId().isEmpty()) {
+        out.append("  together {\n");
+        functionApps(out, app, "    ");
+        out.append("    ").append(vault).append("  }\n");
+      } else {
+        out.append("  ").append(vault);
+      }
     }
     for (Namespace namespace : namespaces.values()) {
-      out.append("  rectangle \"").append(groupLabel(namespace.otherStack())).append("\" <<group>> as ")
-          .append(namespace.alias()).append("_group {\n")
-          .append("    node \"<img:azure/Event-Hubs.svg{scale=2}>\\n**").append(namespace.name())
-          .append("**\" <<Event Hubs namespace>> as ").append(namespace.alias());
+      out.append("  node \"<img:azure/Event-Hubs.svg{scale=2}>\\n**").append(namespace.name()).append("**")
+          .append(otherStack(namespace.otherStack())).append("\" <<Event Hubs namespace>> as ")
+          .append(namespace.alias());
       if (namespace.eventHubs().isEmpty()) {
         out.append('\n');
       } else {
         out.append(" {\n");
         for (int i = 0; i < namespace.eventHubs().size(); i++)
-          out.append("      queue \"").append(namespace.eventHubs().get(i)).append("\" <<event hub>> as ")
+          out.append("    queue \"").append(namespace.eventHubs().get(i)).append("\" <<event hub>> as ")
               .append(namespace.alias()).append("_hub").append(i + 1).append('\n');
-        out.append("    }\n");
+        out.append("  }\n");
+      }
+    }
+    // Each virtual network as a boundary around its subnets, and each subnet around what is deployed into it
+    for (Map.Entry<String, Network> entry : networks.entrySet()) {
+      Network network = entry.getValue();
+      Optional<String> id = Optional.of(entry.getKey());
+      out.append("  rectangle \"<img:azure/Virtual-Networks.svg{scale=2}>\\n**").append(network.name())
+          .append("**\\n").append(VirtualNetwork.ADDRESS_SPACE).append(otherStack(network.otherStack()))
+          .append("\" <<virtual network>> as ").append(network.alias()).append(" {\n");
+      for (Map.Entry<String, String> subnet : VirtualNetwork.subnets()) {
+        var nodes = new StringBuilder();
+        if (subnet.getKey().equals(VirtualNetwork.FUNCTIONS_SUBNET))
+          for (DiagramModel.App app : model.apps())
+            if (app.virtualNetworkId().equals(id))
+              functionApps(nodes, app, "      ");
+        if (subnet.getKey().equals(VirtualNetwork.PRIVATE_ENDPOINTS_SUBNET))
+          for (Server server : servers.values())
+            if (server.virtualNetworkId().equals(id))
+              nodes.append("      node \"<img:azure/Private-Endpoints.svg{scale=1.5}>\\n").append(server.name())
+                  .append("\" <<private endpoint>> as ").append(server.alias()).append("_endpoint\n");
+        out.append("    rectangle \"<img:azure/Subnet.svg{scale=1.5}>\\n").append(subnet.getKey()).append("\\n")
+            .append(subnet.getValue()).append("\" <<subnet>> as ").append(network.alias()).append('_')
+            .append(alias(subnet.getKey()));
+        if (nodes.isEmpty())
+          out.append('\n');
+        else
+          out.append(" {\n").append(nodes).append("    }\n");
       }
       out.append("  }\n");
     }
-    for (Map.Entry<String, Network> entry : networks.entrySet()) {
-      Network network = entry.getValue();
-      out.append("  rectangle \"").append(groupLabel(network.otherStack())).append("\" <<group>> as ")
-          .append(network.alias()).append("_group {\n")
-          .append("    node \"<img:azure/Virtual-Networks.svg{scale=2}>\\n**").append(network.name())
-          .append("**\\n").append(VirtualNetwork.ADDRESS_SPACE).append("\" <<virtual network>> as ")
-          .append(network.alias()).append(" {\n");
-      for (Map.Entry<String, String> subnet : VirtualNetwork.subnets()) {
-        out.append("      rectangle \"<img:azure/Subnet.svg{scale=1.5}>\\n").append(subnet.getKey()).append("\\n")
-            .append(subnet.getValue()).append("\" <<subnet>> as ").append(network.alias()).append('_')
-            .append(alias(subnet.getKey()));
-        List<Server> endpoints = subnet.getKey().equals(VirtualNetwork.PRIVATE_ENDPOINTS_SUBNET)
-            ? servers.values().stream().filter(v -> v.virtualNetworkId().equals(Optional.of(entry.getKey()))).toList()
-            : List.of();
-        if (endpoints.isEmpty()) {
-          out.append('\n');
-        } else {
-          out.append(" {\n");
-          for (Server server : endpoints)
-            out.append("        node \"<img:azure/Private-Endpoints.svg{scale=1.5}>\\n").append(server.name())
-                .append("\" <<private endpoint>> as ").append(server.alias()).append("_endpoint\n");
-          out.append("      }\n");
-        }
-      }
-      out.append("    }\n  }\n");
-    }
     for (Server server : servers.values())
-      out.append("  rectangle \"").append(groupLabel(server.otherStack())).append("\" <<group>> as ")
-          .append(server.alias()).append("_group {\n")
-          .append("    node \"<img:azure/SQL-Server.svg{scale=2}>\\n**").append(server.name())
-          .append("**\" <<SQL server>> as ").append(server.alias()).append(" {\n")
-          .append("      database \"<img:azure/SQL-Database.svg{scale=2}>\\n**").append(server.database())
+      out.append("  node \"<img:azure/SQL-Server.svg{scale=2}>\\n**").append(server.name()).append("**")
+          .append(otherStack(server.otherStack())).append("\" <<SQL server>> as ").append(server.alias())
+          .append(" {\n")
+          .append("    database \"<img:azure/SQL-Database.svg{scale=2}>\\n**").append(server.database())
           .append("**\" <<database>> as ").append(server.alias()).append("_database\n")
-          .append("    }\n")
           .append("  }\n");
     out.append("}\n\n");
     if (!outside.isBlank())
       out.append(outside.strip()).append("\n\n");
 
     for (DiagramModel.App app : model.apps())
-      out.append(alias(app.name())).append(" -right-> ").append(alias(app.name())).append("_vault\n");
+      // A Key Vault beside its function app, or, for one in a virtual network, below it, which puts it just outside
+      // the network rather than past its other subnets
+      out.append(alias(app.name())).append(app.virtualNetworkId().isPresent() ? " -down-> " : " -right-> ")
+          .append(alias(app.name())).append("_vault\n");
     for (DiagramModel.App app : model.apps())
       for (DiagramModel.App other : model.apps())
         if (other != app && app.environment().values().stream().anyMatch(v -> v.contains("//" + other.hostName())))
@@ -468,13 +470,6 @@ public final class DeploymentDiagram {
     for (Server server : servers.values())
       if (server.virtualNetworkId().isPresent())
         out.append(server.alias()).append("_endpoint --> ").append(server.alias()).append(" : Private Link\n");
-    for (DiagramModel.App app : model.apps())
-      app.virtualNetworkId().ifPresent(id -> {
-        String subnet = networks.get(id).alias() + "_" + alias(VirtualNetwork.FUNCTIONS_SUBNET);
-        out.append(alias(app.name())).append(" ..> ").append(subnet).append(" : outbound\n");
-        if (app.databaseId().isPresent())
-          out.append(alias(app.name())).append("_migrate ..> ").append(subnet).append(" : outbound\n");
-      });
     Set<String> appNames = new HashSet<>(model.apps().stream().map(DiagramModel.App::name).toList());
     for (DiagramModel.EventHubsAccess access : model.eventHubsAccess())
       if (appNames.contains(access.name()))
@@ -488,8 +483,6 @@ public final class DeploymentDiagram {
       if (model.apps().stream().anyMatch(a -> a.databaseId().map(servers::get).orElse(null) == server))
         firewall.add("the deploying machine");
       out.append("\nnote bottom of ").append(server.alias()).append('\n');
-      if (server.otherStack())
-        out.append("  Of another stack\n");
       if (!firewall.isEmpty())
         out.append("  Firewall: ").append(String.join(",\n  and ", firewall)).append('\n');
       server.virtualNetworkId().ifPresent(id ->
@@ -515,21 +508,40 @@ public final class DeploymentDiagram {
 
   private record Namespace(String alias, String group, String name, List<String> eventHubs, boolean otherStack) {}
 
-  private static String groupLabel(boolean otherStack) {
-    return otherStack ? "resource group of another stack" : "resource group";
+  /// Declares the function app of the application, and that of its migrate admin process if it has a database
+  private static void functionApps(StringBuilder out, DiagramModel.App app, String indent) {
+    String alias = alias(app.name());
+    out.append(indent).append("node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
+        .append("**\\n----\\n<<artifact>> ").append(artifact(app.image())).append("\" <<function app>> as ")
+        .append(alias).append('\n');
+    if (app.databaseId().isPresent())
+      out.append(indent).append("node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
+          .append("-migrate**\\n----\\n<<artifact>> ").append(artifact(app.image()))
+          .append(" migrate\" <<function app>> as ").append(alias).append("_migrate\n");
+  }
+
+  /// The line of the label of a node of another stack that says so
+  private static String otherStack(boolean otherStack) {
+    return otherStack ? "\\n//of another stack//" : "";
   }
 
   private static String legend(boolean tds, boolean kafka, boolean network) {
     String paths = "HTTPS paths reach the URL of a function app" + (tds ? ", TDS paths the SQL server on port 1433" : "")
         + (kafka ? ", Kafka paths the Event Hubs namespace on port 9093" : "") + ".";
     String reach = network
-        ? "A path leads from the node that connects. A function app integrated with a virtual network sends its "
-            + "outbound traffic through its subnet of function apps, and a TDS path to a private endpoint stays in the "
-            + "network, which resolves the server's name to the endpoint. The other paths reach public endpoints. "
+        ? "A path leads from the node that connects. A function app in a subnet of a virtual network sends its "
+            + "outbound traffic through the subnet, and a TDS path to a private endpoint stays in the network, which "
+            + "resolves the server's name to the endpoint. The other paths reach public endpoints. "
         : "A path leads from the node that connects, to a public endpoint: there is no virtual network. ";
-    return reach + paths + " The artifact of a function app is the deployment package built from the image of its "
-        + "name, which the Functions host runs as a custom handler, with the secrets it reads from the Key Vault beside "
-        + "it" + (tds ? ", or, marked migrate, the package running the migrate admin process from the image, which the "
+    List<String> own = Stream.of(
+            tds ? "SQL server" : null, network ? "virtual network" : null, kafka ? "Event Hubs namespace" : null)
+        .filter(Objects::nonNull).toList();
+    String groups = " The function apps of an application and its Key Vault are in a resource group of their own"
+        + (own.isEmpty() ? "" : ", and so is each " + (own.size() == 1 ? own.getFirst()
+            : String.join(", ", own.subList(0, own.size() - 1)) + " and " + own.getLast())) + ".";
+    return reach + paths + groups + " The artifact of a function app is the deployment package built from the image "
+        + "of its name, which the Functions host runs as a custom handler, with the secrets it reads from the Key Vault "
+        + "beside it" + (tds ? ", or, marked migrate, the package running the migrate admin process from the image, which the "
         + "deploying machine calls" : "") + ".";
   }
 
