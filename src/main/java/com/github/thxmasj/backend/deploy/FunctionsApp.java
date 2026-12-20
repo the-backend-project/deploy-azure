@@ -406,8 +406,9 @@ public class FunctionsApp extends ComponentResource {
     Output<Optional<String>> virtualNetworkId = args.virtualNetworkId() == null
         ? Output.of(Optional.empty())
         : args.virtualNetworkId().applyValue(Optional::of);
-    this.diagram = Output.tuple(group.name(), appHostName, environment(appEnvironment), databaseId, virtualNetworkId)
-        .applyValue(t -> new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4, t.t5));
+    this.diagram = Output.tuple(group.name(), vault.name(), appHostName, environment(appEnvironment), databaseId,
+            virtualNetworkId)
+        .applyValue(t -> new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4, t.t5, t.t6));
     Map<String, Output<?>> outputs = new LinkedHashMap<>();
     outputs.put("url", url);
     outputs.put("resourceGroupName", resourceGroupName);

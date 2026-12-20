@@ -48,7 +48,8 @@ import tools.jackson.databind.json.JsonMapper;
 /// - **Nodes**: the function app of each application and its Key Vault, and, for an application with a database, the
 ///   function app of its migrate admin process, each SQL server with its database, and each Event Hubs namespace with
 ///   its event hubs. A database, network or namespace of another stack, which a program gives by its resource id, is
-///   drawn too, and says so.
+///   drawn too, and says so. Each is labelled with the name of its resource, as a Key Vault is with the one in the
+///   stack output `keyVaultName`.
 /// - **Virtual networks**, each a boundary holding a boundary for each of its subnets, with the function apps
 ///   integrated with the network in its subnet of function apps, and the private endpoints of SQL servers in its subnet
 ///   of private endpoints. What isn't in a network, such as a Key Vault, is drawn outside it. The legend, rather than a
@@ -385,7 +386,7 @@ public final class DeploymentDiagram {
     // The function apps outside a virtual network, laid out together with their Key Vault, as no box holds them, and
     // the Key Vaults of those in a network, which are reached at their public endpoints
     for (DiagramModel.App app : model.apps()) {
-      String vault = "node \"<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault\" <<Key Vault>> as "
+      String vault = "node \"<img:azure/Key-Vaults.svg{scale=1.5}>\\n**" + app.keyVault() + "**\" <<Key Vault>> as "
           + alias(app.name()) + "_vault\n";
       if (app.virtualNetworkId().isEmpty()) {
         out.append("  together {\n");

@@ -56,7 +56,7 @@ public class DeploymentDiagramTest {
               together {
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider**\\n----\\n<<artifact>> identity-provider" <<function app>> as identity_provider
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider-migrate**\\n----\\n<<artifact>> identity-provider migrate" <<function app>> as identity_provider_migrate
-                node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as identity_provider_vault
+                node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**identityprovider**" <<Key Vault>> as identity_provider_vault
               }
             """)
         .contains("<<artifact>> shop-api\" <<function app>> as shop_api\n")
@@ -204,12 +204,12 @@ public class DeploymentDiagramTest {
     assertThat(plantUml)
         .contains("""
             node "Azure" <<cloud>> as azure {
-              node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as shop_api_vault
-              node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as stub_vault
+              node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**shopapi**" <<Key Vault>> as shop_api_vault
+              node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**stub**" <<Key Vault>> as stub_vault
               together {
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**reports**\\n----\\n<<artifact>> reports" <<function app>> as reports
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**reports-migrate**\\n----\\n<<artifact>> reports migrate" <<function app>> as reports_migrate
-                node "<img:azure/Key-Vaults.svg{scale=1.5}>\\nKey Vault" <<Key Vault>> as reports_vault
+                node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**reports**" <<Key Vault>> as reports_vault
               }
               rectangle "<img:azure/Virtual-Networks.svg{scale=2}>\\n**shop-network**\\n10.0.0.0/16" <<virtual network>> as shop_network {
                 rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as shop_network_functions {
