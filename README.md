@@ -662,7 +662,8 @@ then. It shows:
 - what the components create: the function app of each application and its Key Vault, and the function app of its
   migrate admin process for an application with a database, the SQL server with its database, and the Event Hubs
   namespace with its event hubs. A database, network or namespace of another stack, given by its resource id, is shown
-  too, and says so.
+  too, and says so. Each is labelled with the name of its resource, as a Key Vault is with the one in the stack output
+  `keyVaultName`.
 - each virtual network as a boundary around its subnets, and each subnet around what is deployed into it: the function
   apps integrated with the network in the subnet of function apps, and the private endpoints of SQL servers in the
   subnet of private endpoints. What isn't in the network, such as a Key Vault, an SQL server or an application not

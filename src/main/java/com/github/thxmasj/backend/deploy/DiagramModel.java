@@ -20,6 +20,7 @@ final class DiagramModel {
   /// @param name the name of the application
   /// @param image the image the deployment package is built from, as given to the application
   /// @param group the name of its resource group, which also holds its Key Vault
+  /// @param keyVault the name of its Key Vault
   /// @param hostName the host name of its function app
   /// @param environment its environment variables but the secret ones, which may hold the URLs of other applications
   /// @param databaseId the resource id of its database, if it has one, which its migrate admin process migrates in a
@@ -29,6 +30,7 @@ final class DiagramModel {
       String name,
       String image,
       String group,
+      String keyVault,
       String hostName,
       Map<String, String> environment,
       Optional<String> databaseId,
