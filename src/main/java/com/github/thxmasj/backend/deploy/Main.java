@@ -73,6 +73,7 @@ public final class Main {
       var database = database(schema, role, databaseId(ctx, config, name, virtualNetworkId));
       config.getObject("migrateArgs", TypeShape.list(String.class)).ifPresent(database::migrateArgs);
       optional(config, "deployerIp").ifPresent(database::deployerIp);
+      optional(config, "provisionImage").ifPresent(database::provisionImage);
       args.database(database);
     }
 

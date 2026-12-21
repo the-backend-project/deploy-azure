@@ -55,6 +55,7 @@ public class DeploymentDiagramTest {
             node "Azure" <<cloud>> as azure {
               together {
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider**\\n----\\n<<artifact>> identity-provider" <<function app>> as identity_provider
+                node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider-provision**\\n----\\n<<artifact>> deploy-azure-provision" <<function app>> as identity_provider_provision
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**identity-provider-migrate**\\n----\\n<<artifact>> identity-provider migrate" <<function app>> as identity_provider_migrate
                 node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**identityprovider**" <<Key Vault>> as identity_provider_vault
               }
@@ -89,10 +90,13 @@ public class DeploymentDiagramTest {
         "reports -right-> reports_vault",
         "shop_api --> identity_provider : HTTPS",
         "identity_provider --> shop_db : TDS",
+        "identity_provider_provision --> shop_db : TDS",
         "identity_provider_migrate --> shop_db : TDS",
         "shop_api --> shop_db : TDS",
+        "shop_api_provision --> shop_db : TDS",
         "shop_api_migrate --> shop_db : TDS",
         "reports --> shared_dbabcd : TDS",
+        "reports_provision --> shared_dbabcd : TDS",
         "reports_migrate --> shared_dbabcd : TDS",
         "shop_api --> shop_events : Kafka"
     );
@@ -111,14 +115,12 @@ public class DeploymentDiagramTest {
             """)
         .contains("""
             note bottom of shop_db
-              Firewall: Azure services,
-              and the deploying machine
+              Firewall: Azure services
               Microsoft Entra authentication only
             end note
             """)
         .contains("""
             note bottom of shared_dbabcd
-              Firewall: the deploying machine
               Microsoft Entra authentication only
             end note
             """);
@@ -172,13 +174,14 @@ public class DeploymentDiagramTest {
     assertThat(plantUml.lines().filter(l -> l.contains("->")).toList()).containsExactly(
         "hello_world -right-> hello_world_vault",
         "hello_world --> hello_world_db : TDS",
+        "hello_world_provision --> hello_world_db : TDS",
         "hello_world_migrate --> hello_world_db : TDS",
         "hello_world --> hello_world_events : Kafka"
     );
   }
 
-  /// Two applications in a virtual network, whose database has a private endpoint in it, and one outside it, sharing
-  /// the database
+  /// Two applications in a virtual network, whose database has a private endpoint in it, and one outside it, with a
+  /// database of another stack
   private static void networkProgram(Context ctx) {
     var network = new VirtualNetwork("shop-network", ComponentResourceOptions.Empty);
     var db = new SqlDatabase("shop-db", sqlDatabaseArgs().virtualNetworkId(network.virtualNetworkId()).build(),
@@ -191,7 +194,7 @@ public class DeploymentDiagramTest {
         .virtualNetworkId(network.virtualNetworkId())
         .build(), ComponentResourceOptions.Empty);
     new FunctionsApp("reports", functionsAppArgs("reports")
-        .database(database("reports", "Reports", db.databaseId()).deployerIp("192.0.2.1"))
+        .database(database("reports", "Reports", Output.of(OTHER_DATABASE)).deployerIp("192.0.2.1"))
         .build(), ComponentResourceOptions.Empty);
   }
 
@@ -208,12 +211,14 @@ public class DeploymentDiagramTest {
               node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**stub**" <<Key Vault>> as stub_vault
               together {
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**reports**\\n----\\n<<artifact>> reports" <<function app>> as reports
+                node "<img:azure/Function-Apps.svg{scale=2}>\\n**reports-provision**\\n----\\n<<artifact>> deploy-azure-provision" <<function app>> as reports_provision
                 node "<img:azure/Function-Apps.svg{scale=2}>\\n**reports-migrate**\\n----\\n<<artifact>> reports migrate" <<function app>> as reports_migrate
                 node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**reports**" <<Key Vault>> as reports_vault
               }
               rectangle "<img:azure/Virtual-Networks.svg{scale=2}>\\n**shop-network**\\n10.0.0.0/16" <<virtual network>> as shop_network {
                 rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as shop_network_functions {
                   node "<img:azure/Function-Apps.svg{scale=2}>\\n**shop-api**\\n----\\n<<artifact>> shop-api" <<function app>> as shop_api
+                  node "<img:azure/Function-Apps.svg{scale=2}>\\n**shop-api-provision**\\n----\\n<<artifact>> deploy-azure-provision" <<function app>> as shop_api_provision
                   node "<img:azure/Function-Apps.svg{scale=2}>\\n**shop-api-migrate**\\n----\\n<<artifact>> shop-api migrate" <<function app>> as shop_api_migrate
                   node "<img:azure/Function-Apps.svg{scale=2}>\\n**stub**\\n----\\n<<artifact>> stub" <<function app>> as stub
                 }
@@ -225,7 +230,7 @@ public class DeploymentDiagramTest {
             """)
         .contains("""
             note bottom of shop_db
-              Firewall: the deploying machine
+              Public endpoint disabled
               Private endpoint in shop-network
               Microsoft Entra authentication only
             end note
@@ -233,17 +238,18 @@ public class DeploymentDiagramTest {
     assertThat(legend(plantUml))
         .contains("A function app in a subnet of a virtual network sends its outbound traffic through the subnet")
         .contains("and so is each SQL server and virtual network.");
-    // The application outside the network reaches the server at its public endpoint, which lets it through only if it
-    // is the deploying machine. Being in the subnet of function apps says that a function app's outbound traffic goes
-    // through it, without a path to it.
+    // The application outside the network reaches the server of another stack at its public endpoint. Being in the
+    // subnet of function apps says that a function app's outbound traffic goes through it, without a path to it.
     assertThat(plantUml.lines().filter(l -> l.contains("->") || l.contains("..>")).toList()).containsExactly(
         "shop_api -down-> shop_api_vault",
         "stub -down-> stub_vault",
         "reports -right-> reports_vault",
         "shop_api --> shop_db_endpoint : TDS",
+        "shop_api_provision --> shop_db_endpoint : TDS",
         "shop_api_migrate --> shop_db_endpoint : TDS",
-        "reports --> shop_db : TDS",
-        "reports_migrate --> shop_db : TDS",
+        "reports --> shared_dbabcd : TDS",
+        "reports_provision --> shared_dbabcd : TDS",
+        "reports_migrate --> shared_dbabcd : TDS",
         "shop_db_endpoint --> shop_db : Private Link"
     );
   }
@@ -272,12 +278,14 @@ public class DeploymentDiagramTest {
     assertThat(plantUml.lines().filter(l -> l.contains("->") || l.contains("..>")).toList()).containsExactly(
         "hello_world -down-> hello_world_vault",
         "hello_world --> hello_world_db_endpoint : TDS",
+        "hello_world_provision --> hello_world_db_endpoint : TDS",
         "hello_world_migrate --> hello_world_db_endpoint : TDS",
         "hello_world_db_endpoint --> hello_world_db : Private Link"
     );
     assertThat(plantUml).contains("""
             rectangle "<img:azure/Subnet.svg{scale=1.5}>\\nfunctions\\n10.0.0.0/22" <<subnet>> as hello_world_network_functions {
               node "<img:azure/Function-Apps.svg{scale=2}>\\n**hello-world**\\n----\\n<<artifact>> hello-world-api" <<function app>> as hello_world
+              node "<img:azure/Function-Apps.svg{scale=2}>\\n**hello-world-provision**\\n----\\n<<artifact>> deploy-azure-provision" <<function app>> as hello_world_provision
               node "<img:azure/Function-Apps.svg{scale=2}>\\n**hello-world-migrate**\\n----\\n<<artifact>> hello-world-api migrate" <<function app>> as hello_world_migrate
             }
         """);

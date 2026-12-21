@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Writes the library of this repository
+      # Writes the library of this repository, and the image provisioning the database
       packages: write
     steps:
       - uses: actions/checkout@v7
@@ -16,11 +16,30 @@ jobs:
       # build, which the workflow Build saves.
       - name: Set up Maven
         uses: the-backend-project/agents/.github/actions/set-up-maven@main
+      # The image provisioning the database, as ghcr.io/the-backend-project/deploy-azure-provision:<version>, built
+      # natively for linux/amd64 and without quick build mode (-Ob). The library is published with the image pinned by
+      # its digest as its default (see FunctionsAppArgs.Database.PROVISION_IMAGE), so the image is published first. The
+      # labels link the package to this repository and show its version.
+      - name: Publish the image provisioning the database
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image=ghcr.io/the-backend-project/deploy-azure-provision:$VERSION
+          docker build --platform linux/amd64 -f provision/Dockerfile -t "$image" \
+            --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY \
+            --label org.opencontainers.image.version=$VERSION .
+          docker push "$image"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+          echo "PROVISION_IMAGE=$digest" >> "$GITHUB_ENV"
+          echo "Published \`$image\` as \`$digest\`" | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.event.release.tag_name }}
       # The deploy plugin is resolved only here, so its checksums may be missing, while checksum mismatches still fail
       # the build. The tests have run on main, which the release is made from.
       - name: Publish package
         run: >-
           mvn -B versions:set -DnewVersion=${{ github.event.release.tag_name }} -DgenerateBackupPoms=false &&
           mvn -B deploy -DskipTests -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=false
+          -DprovisionImage="$PROVISION_IMAGE"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

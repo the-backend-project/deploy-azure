@@ -18,6 +18,10 @@ jobs:
     # Fails a hanging build, e.g. an application that doesn't answer, rather than waiting for GitHub's limit of 6 hours.
     # The native image of the test application takes about a minute to build.
     timeout-minutes: 30
+    permissions:
+      contents: read
+      # Publishes the image provisioning the database on main, see below
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -29,6 +33,20 @@ jobs:
           servers: ''
       - name: Build and test, deploying the test application locally
         run: bin/test-application.sh -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true
+      # The image provisioning the database which the tests ran, built in quick build mode, is published from main as
+      # ghcr.io/the-backend-project/deploy-azure-provision:main, which a deployment from main takes by default (see
+      # FunctionsAppArgs.Database.PROVISION_IMAGE). A release publishes one of its own, see maven-deploy.yml.
+      - name: Publish the image provisioning the database
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image=ghcr.io/the-backend-project/deploy-azure-provision:main
+          docker build --platform linux/amd64 --build-arg NATIVE_IMAGE_OPTS=-Ob -f provision/Dockerfile -t "$image" \
+            --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY \
+            --label org.opencontainers.image.revision=$GITHUB_SHA .
+          docker push "$image"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # Only on main and after the build succeeded, and only when the poms changed, as a cache is never overwritten
       - name: Save the Maven repository
         uses: the-backend-project/agents/.github/actions/save-maven-repository@main

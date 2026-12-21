@@ -102,7 +102,7 @@ public class TestApplicationTest {
   }
 
   /// Extracts the package with the permissions of its entries, as the Functions host does
-  private static Path extract(Path zipFile, Path target) throws IOException {
+  static Path extract(Path zipFile, Path target) throws IOException {
     try (FileSystem zip = FileSystems.newFileSystem(zipFile, Map.of("enablePosixFileAttributes", "true"));
          Stream<Path> walk = Files.walk(zip.getPath("/"))) {
       for (Path entry : walk.filter(Files::isRegularFile).toList()) {
@@ -116,7 +116,7 @@ public class TestApplicationTest {
     return target;
   }
 
-  private static int freePort() throws IOException {
+  static int freePort() throws IOException {
     try (ServerSocket socket = new ServerSocket(0)) {
       return socket.getLocalPort();
     }
