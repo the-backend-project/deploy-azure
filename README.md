@@ -154,7 +154,7 @@ The apps of the backend project write these lines with its `JsonLinesListener` (
   and registering them is free:
 
   ```shell
-  for namespace in Microsoft.Sql Microsoft.Web Microsoft.Storage Microsoft.ManagedIdentity \
+  for namespace in Microsoft.Sql Microsoft.Web Microsoft.Storage Microsoft.KeyVault Microsoft.ManagedIdentity \
       Microsoft.OperationalInsights Microsoft.Insights \
       Microsoft.EventHub Microsoft.Network Microsoft.App; do
     az provider register --namespace "$namespace" --wait
@@ -496,7 +496,8 @@ Owner of the subscription and with `gh` as an admin of the repository:
 bin/bootstrap-github.sh the-backend-project/ncpeh-demo azure swedencentral
 ```
 
-It creates, in a resource group `deploy-<repository>-<environment>`:
+It registers the resource providers it needs, `Microsoft.Storage` and `Microsoft.KeyVault`, if the subscription hasn't
+yet, and creates, in a resource group `deploy-<repository>-<environment>`:
 
 - a storage account with a container `pulumi-state` for Pulumi's state, with shared keys turned off, which Pulumi
   reads with the login of the Azure CLI,
