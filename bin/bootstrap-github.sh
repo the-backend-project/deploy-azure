@@ -6,7 +6,8 @@
 #
 #   bin/bootstrap-github.sh <owner>/<repository> [environment] [region]
 #
-# The environment defaults to azure, and the region to swedencentral. It creates, in a resource group of its own:
+# The environment defaults to azure, and the region to swedencentral. It registers the resource providers it needs,
+# Microsoft.Storage and Microsoft.KeyVault, and creates, in a resource group of its own:
 #
 # - a storage account with a container for Pulumi's state, which Pulumi reads with the login of the Azure CLI,
 # - a Key Vault with a key that encrypts the secrets of the stacks' configuration,
@@ -50,6 +51,12 @@ assign() {
     echo "Assigned $role at $scope"
   fi
 }
+
+# Registering a resource provider is free, and does nothing if the subscription has it already
+for namespace in Microsoft.Storage Microsoft.KeyVault; do
+  echo "Resource provider $namespace"
+  az provider register --namespace "$namespace" --wait --output none
+done
 
 echo "Resource group $group in $region"
 az group create --name "$group" --location "$region" --output none
