@@ -17,6 +17,12 @@
   <properties>
     <!-- Set with -DtestImage, see the surefire plugin below -->
     <testImage/>
+    <!-- Set with -DprovisionTestImage, see the surefire plugin below -->
+    <provisionTestImage/>
+    <!-- The image of the provisioning of the database, which the deployment builds the package of its function app from
+         by default (see FunctionsAppArgs.Database.PROVISION_IMAGE): the one last published from main, which a release
+         replaces with the one it publishes, pinned by its digest (see .github/workflows/maven-deploy.yml). -->
+    <provisionImage>ghcr.io/the-backend-project/deploy-azure-provision:main</provisionImage>
     <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
@@ -33,6 +39,16 @@
 
   <build>
     <finalName>deploy-azure</finalName>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <!-- Resources with properties of the build, such as provisionImage -->
+      <resource>
+        <directory>src/main/resources-filtered</directory>
+        <filtering>true</filtering>
+      </resource>
+    </resources>
     <pluginManagement>
       <plugins>
         <plugin>
@@ -115,6 +131,9 @@
                bin/test-application.sh), and skips otherwise -->
           <systemPropertyVariables>
             <testImage>${testImage}</testImage>
+            <!-- The image of the provisioning of the database, which ProvisionImageTest runs locally when it is set
+                 (see bin/test-application.sh), and skips otherwise -->
+            <provisionTestImage>${provisionTestImage}</provisionTestImage>
           </systemPropertyVariables>
         </configuration>
       </plugin>

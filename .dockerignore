@@ -1,0 +1,8 @@
+# The image of the provisioning of the database, provision/Dockerfile, is built from these files only, so that a change
+# to anything else doesn't build it again
+**
+
+!pom.xml
+!.mvn/checksums/checksums.sha256
+!src/main/java/com/github/thxmasj/backend/deploy/ProvisionDatabase.java
+!provision/reachability-metadata.json

@@ -79,6 +79,29 @@ public class FunctionPackageTest {
   }
 
   @Test
+  void theProvisioningPackageIsACustomHandlerRequiringAFunctionKey() throws IOException {
+    Path rootfs = rootfs("provision-database", "lib64/ld-linux-x86-64.so.2", "lib64/libc.so.6");
+    FunctionPackage functionPackage = FunctionPackage.buildProvisioning(
+        rootfs, List.of("/provision-database"), dir.resolve("provision.zip"));
+    try (FileSystem zip = open(functionPackage.file())) {
+      assertThat(Files.readString(zip.getPath(FunctionPackage.LAUNCHER)))
+          .contains("export PORT=\"$FUNCTIONS_CUSTOMHANDLER_PORT\"")
+          .endsWith("exec './lib64/ld-linux-x86-64.so.2' --library-path \"$PWD/lib64\" './provision-database'\n");
+      JsonObject customHandler = json(zip, "host.json").getAsJsonObject("customHandler");
+      assertThat(customHandler.get("enableProxyingHttpRequest").getAsBoolean()).isTrue();
+      assertThat(customHandler.getAsJsonObject("http").get("defaultAuthorizationLevel").getAsString())
+          .isEqualTo("function");
+    }
+    // The application's package doesn't
+    FunctionPackage application = FunctionPackage.build(rootfs, List.of("/provision-database"),
+        dir.resolve("package.zip"));
+    try (FileSystem zip = open(application.file())) {
+      assertThat(json(zip, "host.json").getAsJsonObject("customHandler").getAsJsonObject("http")
+          .get("defaultAuthorizationLevel").getAsString()).isEqualTo("anonymous");
+    }
+  }
+
+  @Test
   void theMigrationPackageMustNotOverwriteAFileOfTheImage() throws IOException {
     Path rootfs = rootfs("demo", "function_app.py");
     assertThatThrownBy(() -> FunctionPackage.buildMigration(rootfs, List.of("/demo", "migrate"),

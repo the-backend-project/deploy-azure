@@ -41,7 +41,9 @@ import java.util.stream.Stream;
 /// host's extensions which they use. The host then gets the extensions from the extension bundle.
 ///
 /// The migrate admin process runs from a package of its own, see [#buildMigration(Path, List, Path)], in a function
-/// app of the Python runtime, whose HTTP function runs it and answers with what it wrote and its exit status.
+/// app of the Python runtime, whose HTTP function runs it and answers with what it wrote and its exit status. So does
+/// the provisioning of the database, see [#buildProvisioning(Path, List, Path)], from the image of [ProvisionDatabase],
+/// as a custom handler which requires a function key.
 ///
 /// The package is reproducible: building it twice from the same file system gives identical bytes.
 public record FunctionPackage(Path file, String sha256) {
@@ -53,8 +55,10 @@ public record FunctionPackage(Path file, String sha256) {
   static final String MIGRATE_FUNCTION = "function_app.py";
   /// The route of the HTTP function running the migrate admin process, below the Functions host's prefix `api`
   static final String MIGRATE_ROUTE = "api/migrate";
-  /// The response header of the HTTP function with the exit status of the migrate admin process
-  static final String EXIT_STATUS_HEADER = "X-Exit-Status";
+  /// The route of the function provisioning the database, which the Functions host proxies to [ProvisionDatabase]
+  static final String PROVISION_ROUTE = ProvisionDatabase.ROUTE;
+  /// The response header with the exit status of the migrate admin process, or of provisioning
+  static final String EXIT_STATUS_HEADER = ProvisionDatabase.EXIT_STATUS_HEADER;
   /// The seconds the migrate admin process may run, before the HTTP function stops it and answers, which it must do
   /// within the 230 seconds the front end of Azure waits for a response
   static final int MIGRATE_TIMEOUT = 200;
@@ -97,11 +101,31 @@ public record FunctionPackage(Path file, String sha256) {
         throw new IllegalArgumentException("Not the name of an extension the deployment doesn't set: " + extension);
     try {
       Map<String, String> generated = new TreeMap<>();
-      generated.put("host.json", hostJson(!functions.isEmpty(), hostExtensions));
+      generated.put("host.json", hostJson(!functions.isEmpty(), hostExtensions, "anonymous"));
       generated.put(LAUNCHER, launcher(rootfs, command));
       for (FunctionDefinition function : functions)
         generated.put(function.name() + "/function.json", function.functionJson());
       return write(rootfs, generated, file);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /// A package provisioning the database, from the image of [ProvisionDatabase], which serves [#PROVISION_ROUTE] as a
+  /// custom handler. Unlike the application's package, every request requires a function key, as the function runs
+  /// with the rights of the database server's administrator.
+  ///
+  /// @param rootfs the file system of the image
+  /// @param command the entry point of the image, with an absolute path to the executable
+  /// @param file where to write the package
+  public static FunctionPackage buildProvisioning(Path rootfs, List<String> command, Path file) {
+    if (command.isEmpty() || !command.getFirst().startsWith("/"))
+      throw new IllegalArgumentException("The image must have an entry point with an absolute path, not " + command);
+    try {
+      return write(rootfs, Map.of(
+          "host.json", hostJson(false, Map.of(), "function"),
+          LAUNCHER, launcher(rootfs, command)
+      ), file);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
@@ -177,8 +201,9 @@ public record FunctionPackage(Path file, String sha256) {
         PosixFilePermission.OTHERS_READ);
   }
 
-  /// Every request is proxied to the custom handler as is, at the same path, and without requiring a function key.
-  /// Without `enableProxyingHttpRequest`, the host would send the handler its own invocation requests instead.
+  /// Every request is proxied to the custom handler as is, at the same path, at the authorization level given:
+  /// `anonymous`, without requiring a function key, or `function`. Without `enableProxyingHttpRequest`, the host would
+  /// send the handler its own invocation requests instead.
   ///
   /// The host logs every line the custom handler writes to stdout as a trace in Application Insights. By default it
   /// samples the telemetry of an instance sending more than 20 items a second, which does not take many requests.
@@ -187,7 +212,7 @@ public record FunctionPackage(Path file, String sha256) {
   ///
   /// With other functions, the host gets the extensions of their triggers and bindings from the extension bundle 4.x,
   /// and the settings of the extensions in `hostExtensions`, sorted by name.
-  static String hostJson(boolean bundle, Map<String, String> hostExtensions) {
+  static String hostJson(boolean bundle, Map<String, String> hostExtensions, String authorizationLevel) {
     String extensionBundle = bundle ? """
           "extensionBundle": {
             "id": "Microsoft.Azure.Functions.ExtensionBundle",
@@ -219,12 +244,12 @@ public record FunctionPackage(Path file, String sha256) {
             },
             "enableProxyingHttpRequest": true,
             "http": {
-              "defaultAuthorizationLevel": "anonymous",
+              "defaultAuthorizationLevel": "%s",
               "routes": [{"route": "{*route}"}]
             }
           }
         }
-        """.formatted(extensionBundle, extensions, LAUNCHER);
+        """.formatted(extensionBundle, extensions, LAUNCHER, authorizationLevel);
   }
 
   /// The Functions host tells the custom handler which port to listen on in `FUNCTIONS_CUSTOMHANDLER_PORT`, while the

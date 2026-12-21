@@ -19,7 +19,6 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,7 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
 /// tell what they create, and the diagram shows:
 ///
 /// - **Nodes**: the function app of each application and its Key Vault, and, for an application with a database, the
-///   function app of its migrate admin process, each SQL server with its database, and each Event Hubs namespace with
+///   function apps provisioning its database and running its migrate admin process, each SQL server with its database, and each Event Hubs namespace with
 ///   its event hubs. A database, network or namespace of another stack, which a program gives by its resource id, is
 ///   drawn too, and says so. Each is labelled with the name of its resource, as a Key Vault is with the one in the
 ///   stack output `keyVaultName`.
@@ -57,10 +56,11 @@ import tools.jackson.databind.json.JsonMapper;
 ///   than that of its network.
 /// - **Artifacts**: on each function app, its deployment package, named after the image it is built from.
 /// - **Communication paths**: HTTPS from an application to each other one whose URL it is given in its environment,
-///   TDS from each application with a database, and from its migrate admin process, to the SQL server, or to its
-///   private endpoint, which leads on to the server, and Kafka to the Event Hubs namespace from each application with
+///   TDS from each application with a database, from its provisioning and from its migrate admin process, to the SQL
+///   server, or to its private endpoint, which leads on to the server, and Kafka to the Event Hubs namespace from each application with
 ///   an [EventHubsAccess] of its name.
-/// - **Network**: a note on each SQL server with its firewall rules and its authentication, and a legend saying which
+/// - **Network**: a note on each SQL server with its firewall rules or its disabled public endpoint, and its
+///   authentication, and a legend saying which
 ///   paths go to public endpoints and which stay in a virtual network, and that a function app in a subnet sends its
 ///   outbound traffic through it.
 ///
@@ -70,7 +70,8 @@ import tools.jackson.databind.json.JsonMapper;
 /// Nodes that aren't resources of the program, such as the callers from outside Azure and the deploying machine, are
 /// the application's to add, with [#outside(String)]. Their paths reach the nodes of the diagram by their aliases: a
 /// function app's is the name of its application, with `_` for `-`, as in `identity_provider`, its Key Vault's that
-/// with `_vault` added, and the function app of its migrate admin process's that with `_migrate` added. An SQL
+/// with `_vault` added, and the function apps provisioning its database and running its migrate admin process's that
+/// with `_provision` and `_migrate` added. An SQL
 /// server's, a virtual network's or a namespace's is the name of its component the same way, or, for one of another
 /// stack, its own name. A private endpoint's is that of its server with `_endpoint` added, and a subnet's that of its
 /// network with `_functions` or `_private_endpoints` added.
@@ -466,6 +467,7 @@ public final class DeploymentDiagram {
             && server.virtualNetworkId().equals(app.virtualNetworkId());
         String target = server.alias() + (privately ? "_endpoint" : "");
         out.append(alias(app.name())).append(" --> ").append(target).append(" : TDS\n")
+            .append(alias(app.name())).append("_provision --> ").append(target).append(" : TDS\n")
             .append(alias(app.name())).append("_migrate --> ").append(target).append(" : TDS\n");
       });
     for (Server server : servers.values())
@@ -478,16 +480,12 @@ public final class DeploymentDiagram {
             .append(" : Kafka\n");
 
     for (Server server : servers.values()) {
-      Set<String> firewall = new LinkedHashSet<>();
-      if (!server.otherStack() && server.virtualNetworkId().isEmpty())
-        firewall.add("Azure services");
-      if (model.apps().stream().anyMatch(a -> a.databaseId().map(servers::get).orElse(null) == server))
-        firewall.add("the deploying machine");
       out.append("\nnote bottom of ").append(server.alias()).append('\n');
-      if (!firewall.isEmpty())
-        out.append("  Firewall: ").append(String.join(",\n  and ", firewall)).append('\n');
-      server.virtualNetworkId().ifPresent(id ->
-          out.append("  Private endpoint in ").append(networks.get(id).name()).append('\n'));
+      if (server.virtualNetworkId().isPresent())
+        out.append("  Public endpoint disabled\n  Private endpoint in ")
+            .append(networks.get(server.virtualNetworkId().get()).name()).append('\n');
+      else if (!server.otherStack())
+        out.append("  Firewall: Azure services\n");
       out.append("  Microsoft Entra authentication only\nend note\n");
     }
 
@@ -509,16 +507,21 @@ public final class DeploymentDiagram {
 
   private record Namespace(String alias, String group, String name, List<String> eventHubs, boolean otherStack) {}
 
-  /// Declares the function app of the application, and that of its migrate admin process if it has a database
+  /// Declares the function app of the application, and, if it has a database, those provisioning it and running its
+  /// migrate admin process
   private static void functionApps(StringBuilder out, DiagramModel.App app, String indent) {
     String alias = alias(app.name());
     out.append(indent).append("node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
         .append("**\\n----\\n<<artifact>> ").append(artifact(app.image())).append("\" <<function app>> as ")
         .append(alias).append('\n');
-    if (app.databaseId().isPresent())
+    if (app.databaseId().isPresent()) {
+      out.append(indent).append("node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
+          .append("-provision**\\n----\\n<<artifact>> ").append(artifact(app.provisionImage().orElseThrow()))
+          .append("\" <<function app>> as ").append(alias).append("_provision\n");
       out.append(indent).append("node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
           .append("-migrate**\\n----\\n<<artifact>> ").append(artifact(app.image()))
           .append(" migrate\" <<function app>> as ").append(alias).append("_migrate\n");
+    }
   }
 
   /// The line of the label of a node of another stack that says so
@@ -542,8 +545,9 @@ public final class DeploymentDiagram {
             : String.join(", ", own.subList(0, own.size() - 1)) + " and " + own.getLast())) + ".";
     return reach + paths + groups + " The artifact of a function app is the deployment package built from the image "
         + "of its name, which the Functions host runs as a custom handler, with the secrets it reads from the Key Vault "
-        + "beside it" + (tds ? ", or, marked migrate, the package running the migrate admin process from the image, which the "
-        + "deploying machine calls" : "") + ".";
+        + "beside it" + (tds ? ", or, marked migrate, the package running the migrate admin process from the image, or "
+        + "the package provisioning the database, from the image of deploy-azure, which runs as the server's "
+        + "administrator. The deploying machine calls these two, and is the only one let through to them" : "") + ".";
   }
 
   /// The text in lines of at most 120 characters
@@ -607,6 +611,7 @@ public final class DeploymentDiagram {
         case "azure-native:managedidentity:UserAssignedIdentity" -> {
           outputs.put("clientId", name);
           outputs.put("principalId", name);
+          outputs.put("tenantId", "0");
         }
         case "azure-native:keyvault:Vault" -> outputs.put("properties", Map.of(
             "tenantId", "0", "sku", Map.of("family", "A", "name", "standard"),

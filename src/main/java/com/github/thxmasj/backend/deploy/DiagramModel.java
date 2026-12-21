@@ -9,8 +9,8 @@ import java.util.Optional;
 final class DiagramModel {
 
   /// Whether the program runs to draw the diagram, under the mocks of [DeploymentDiagram], which needs neither Docker
-  /// nor Azure: a [FunctionsApp] then neither inspects nor exports its image, nor looks up the public IP address of the
-  /// deploying machine, and a [SqlDatabase] doesn't ask the Azure CLI who its administrator is.
+  /// nor Azure: a [FunctionsApp] then neither inspects nor exports its images, nor looks up the public IP address of
+  /// the deploying machine.
   static volatile boolean drawing;
 
   private DiagramModel() {}
@@ -23,8 +23,9 @@ final class DiagramModel {
   /// @param keyVault the name of its Key Vault
   /// @param hostName the host name of its function app
   /// @param environment its environment variables but the secret ones, which may hold the URLs of other applications
-  /// @param databaseId the resource id of its database, if it has one, which its migrate admin process migrates in a
-  ///     function app of its own
+  /// @param databaseId the resource id of its database, if it has one, which its provisioning and its migrate admin
+  ///     process run against, each in a function app of its own
+  /// @param provisionImage the image the package provisioning its database is built from, if it has a database
   /// @param virtualNetworkId the resource id of the virtual network its function apps are integrated with, if they are
   record App(
       String name,
@@ -34,6 +35,7 @@ final class DiagramModel {
       String hostName,
       Map<String, String> environment,
       Optional<String> databaseId,
+      Optional<String> provisionImage,
       Optional<String> virtualNetworkId
   ) {}
 

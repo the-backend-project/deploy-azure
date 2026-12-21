@@ -1,6 +1,10 @@
 package com.github.thxmasj.backend.deploy;
 
 import com.pulumi.core.Output;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -225,8 +229,8 @@ public record FunctionsAppArgs(
 
   /// The application's access to a database, which may be shared with other applications, and how it is provisioned
   /// and migrated. The database is created by [SqlDatabase], in the same program or in another stack, and given by its
-  /// resource id. The application gets users, a role and a schema of its own in the database, and a function app of
-  /// its own which runs the migrate admin process.
+  /// resource id. The application gets users, a role and a schema of its own in the database, and two function apps of
+  /// its own, one which provisions the database, see [ProvisionDatabase], and one which runs the migrate admin process.
   ///
   /// @param schema schema holding the state machine's tables, set as `DATABASE_SCHEMA`, which no other application
   ///     sharing the database uses. The deployment hands it to the migrate admin process if `dbo` owns it.
@@ -234,16 +238,24 @@ public record FunctionsAppArgs(
   ///     `DATABASE_ROLE` for the migrate admin process, which no other application sharing the database uses
   /// @param databaseId the resource id of the database, see [SqlDatabase#databaseId()]
   /// @param migrateArgs arguments to the image's entry point which run the migrate admin process
-  /// @param deployerIp public IP address of the machine running the deployment, which is allowed through the database
-  ///     firewall to provision the database, and through to the function app of the migrate admin process to run it,
-  ///     or `null` to look it up
+  /// @param deployerIp public IP address of the machine running the deployment, the only one let through to the
+  ///     function apps provisioning the database and running the migrate admin process, which it calls, or `null` to
+  ///     look it up
+  /// @param provisionImage the image of [ProvisionDatabase], which the package of the function app provisioning the
+  ///     database is built from, as [FunctionsAppArgs#image()] is. The default is the one published with this version
+  ///     of deploy-azure, see [#PROVISION_IMAGE].
   public record Database(
       String schema,
       String role,
       Output<String> databaseId,
       List<String> migrateArgs,
-      String deployerIp
+      String deployerIp,
+      String provisionImage
   ) {
+
+    /// The image of [ProvisionDatabase] published with this version of deploy-azure: for a release, the one the release
+    /// published, pinned by its digest, and otherwise the one last published from `main`, see the README
+    public static final String PROVISION_IMAGE = publishedProvisionImage();
 
     public Database {
       Objects.requireNonNull(schema, "schema");
@@ -254,6 +266,18 @@ public record FunctionsAppArgs(
         throw new IllegalArgumentException("The role must be one of the application's own, not '" + role + "'");
       Objects.requireNonNull(databaseId, "databaseId");
       migrateArgs = List.copyOf(migrateArgs);
+      Objects.requireNonNull(provisionImage, "provisionImage");
+    }
+
+    /// The image named in the resource `provision-image`, which the build writes
+    private static String publishedProvisionImage() {
+      try (InputStream in = Database.class.getResourceAsStream("provision-image")) {
+        if (in == null)
+          throw new IllegalStateException("The resource provision-image is missing");
+        return new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
     }
 
     /// A builder of the settings, with the defaults of every one but those given here
@@ -272,6 +296,7 @@ public record FunctionsAppArgs(
       private final Output<String> databaseId;
       private List<String> migrateArgs = List.of("migrate");
       private String deployerIp;
+      private String provisionImage = PROVISION_IMAGE;
 
       private Builder(String schema, String role, Output<String> databaseId) {
         this.schema = schema;
@@ -291,8 +316,14 @@ public record FunctionsAppArgs(
         return this;
       }
 
+      /// Default [#PROVISION_IMAGE]
+      public Builder provisionImage(String provisionImage) {
+        this.provisionImage = provisionImage;
+        return this;
+      }
+
       public Database build() {
-        return new Database(schema, role, databaseId, migrateArgs, deployerIp);
+        return new Database(schema, role, databaseId, migrateArgs, deployerIp, provisionImage);
       }
 
     }

@@ -16,12 +16,9 @@ import java.util.Objects;
 /// @param freeLimitExhaustionBehavior what happens when the free database has used up its monthly allowance, which
 ///     must be [FreeLimitExhaustionBehavior#AUTO_PAUSE] without `useFreeLimit`
 /// @param maxSize maximum size of the database in GB, which its storage is billed by, or 0 for Azure's default, 32 GB
-/// @param administrator the Microsoft Entra administrator of the database server, which must be the principal the
-///     Azure CLI and Pulumi are logged in as when deploying the applications, as they provision the database with its
-///     access token, or `null` for [DatabaseAdministrator#azureCli()]
 /// @param virtualNetworkId the resource id of the virtual network the server is reached in, at a private endpoint, see
-///     [VirtualNetwork#virtualNetworkId()], or `null` for a server reached from all of Azure. The firewall then lets
-///     through the deploying machines only, see [SqlDatabase].
+///     [VirtualNetwork#virtualNetworkId()], or `null` for a server reached from all of Azure. The server's public
+///     endpoint is then disabled, see [SqlDatabase].
 public record SqlDatabaseArgs(
     String collation,
     double minCapacity,
@@ -30,7 +27,6 @@ public record SqlDatabaseArgs(
     boolean useFreeLimit,
     FreeLimitExhaustionBehavior freeLimitExhaustionBehavior,
     int maxSize,
-    DatabaseAdministrator administrator,
     Output<String> virtualNetworkId
 ) {
 
@@ -81,7 +77,6 @@ public record SqlDatabaseArgs(
     private boolean useFreeLimit;
     private FreeLimitExhaustionBehavior freeLimitExhaustionBehavior = FreeLimitExhaustionBehavior.AUTO_PAUSE;
     private int maxSize;
-    private DatabaseAdministrator administrator;
     private Output<String> virtualNetworkId;
 
     private Builder() {}
@@ -128,12 +123,6 @@ public record SqlDatabaseArgs(
       return this;
     }
 
-    /// Default the principal the Azure CLI is logged in as
-    public Builder administrator(DatabaseAdministrator administrator) {
-      this.administrator = administrator;
-      return this;
-    }
-
     /// Default none: the server is reached from all of Azure, see [SqlDatabaseArgs#virtualNetworkId()]
     public Builder virtualNetworkId(Output<String> virtualNetworkId) {
       this.virtualNetworkId = virtualNetworkId;
@@ -142,7 +131,7 @@ public record SqlDatabaseArgs(
 
     public SqlDatabaseArgs build() {
       return new SqlDatabaseArgs(collation, minCapacity, maxCapacity, autoPauseDelay, useFreeLimit,
-          freeLimitExhaustionBehavior, maxSize, administrator, virtualNetworkId);
+          freeLimitExhaustionBehavior, maxSize, virtualNetworkId);
     }
 
   }
