@@ -988,25 +988,20 @@ az monitor app-insights query \
   reachable from all of Azure, protected by its firewall rule for Azure services and Entra authentication. In one, its
   public endpoint is disabled, and it is reachable from the network only. The Key Vaults, storage accounts and Event
   Hubs namespaces are public either way.
-- **The virtual network hasn't been deployed yet.** The network, the integration of the function apps and the private
-  endpoint are created as Azure's documentation describes them, and drawn by the tests, but not yet deployed. Check
-  after deploying an application with a database in a network that it, its provisioning and its migrate admin process
-  reach the database, with its public endpoint disabled, and that its Key Vault references resolve and its function app reaches its storage account, now that its
-  traffic goes through the network.
+- **Kafka through the virtual network hasn't been tried.** ncpeh-demo has deployed applications with a database in a
+  network: they, their provisioning and their migrate admin processes reach the database with its public endpoint
+  disabled, and their Key Vault references resolve and their function apps reach their storage accounts through it. An
+  application reaching Event Hubs from the network hasn't been deployed yet.
 - **The deploying machine needs access.** It calls the functions provisioning the database and running the migrate admin
   process over HTTPS, and needs to pull the image provisioning the database from ghcr.io.
-- **Provisioning in a function app hasn't run in Azure yet.** It replaced provisioning from the deploying machine as the
-  principal deploying. The image, the package and the call are checked by the tests and locally, but not yet deployed:
-  check after deploying an application with a database that provisioning ran as the server's managed identity, also
-  from a second stack sharing the database.
+- **Provisioning from a second stack hasn't been tried.** ncpeh-demo's stack `demo` has provisioned the database of each
+  of its applications in its function app, as the server's managed identity, in a few seconds each, and migrated it with
+  the migrate admin process's. A second stack sharing the database, which finds the identity from `databaseId`, hasn't
+  been deployed yet.
 - **A migration must finish within 200 seconds.** The function of the migrate admin process answers within an HTTP
   request, which Azure's front end ends after 230 seconds, so it stops a migrate admin process still running after 200
   seconds, and the deployment fails. A longer migration would need the function to start it, and the deploying machine
   to ask for its result.
-- **The migrate admin process in a function app hasn't run in Azure yet.** It replaced Azure Container Instances,
-  which needed a container registry, and, in a virtual network, a NAT gateway. The package, the function and the call
-  are checked by the tests and locally, but not yet deployed: check after deploying an application with a database
-  that the migration ran, and what it wrote.
 - **Event Hubs costs.** Unlike the rest of the deployment, an Event Hubs namespace of the Standard tier doesn't scale to
   zero: it has a fixed hourly price for its throughput unit, see
   [the pricing of Event Hubs](https://azure.microsoft.com/pricing/details/event-hubs/). The Basic tier, which is
