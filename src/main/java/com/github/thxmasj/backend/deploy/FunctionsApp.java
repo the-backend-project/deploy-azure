@@ -170,6 +170,26 @@ public class FunctionsApp extends ComponentResource {
       """.formatted(route, what, FunctionPackage.EXIT_STATUS_HEADER.toLowerCase(Locale.ROOT));
   }
 
+  /// A script deploying the package to the function app `$FUNCTION_APP` in `$RESOURCE_GROUP`. The function app
+  /// uploads the package to its storage account with its system-assigned identity, whose role on the account, see
+  /// [#storageAccess(String, StorageAccount, WebApp)], Azure applies minutes after it was assigned, so the upload is
+  /// repeated for up to 5 minutes while the storage account refuses it with 403. Any other failure fails at once.
+  static String deployPackage(FunctionPackage functionPackage) {
+    return """
+      output=$(mktemp) || exit 1
+      trap 'rm -f "$output"' EXIT
+      for i in $(seq 30); do
+        %s > "$output" 2>&1 && { cat "$output"; exit 0; }
+        grep -q 'BlobUploadFailedException.*403' "$output" || break
+        echo "The storage account of $FUNCTION_APP refused the package, as the role of the function app may not apply yet" >&2
+        sleep 10
+      done
+      cat "$output" >&2
+      exit 1
+      """.formatted(shell(List.of("az", "functionapp", "deployment", "source", "config-zip", "--resource-group",
+        "$RESOURCE_GROUP", "--name", "$FUNCTION_APP", "--src", functionPackage.file().toAbsolutePath().toString())));
+  }
+
   private final Output<String> url;
   private final Output<String> resourceGroupName;
   private final Output<String> functionAppName;
@@ -418,8 +438,7 @@ public class FunctionsApp extends ComponentResource {
     deployDependencies.add(storageAccess(name + "-storage", storage, app));
 
     new Command(name + "-deploy-package", CommandArgs.builder()
-        .create(shell(List.of("az", "functionapp", "deployment", "source", "config-zip", "--resource-group",
-            "$RESOURCE_GROUP", "--name", "$FUNCTION_APP", "--src", functionPackage.file().toAbsolutePath().toString())))
+        .create(deployPackage(functionPackage))
         .environment(environment(Map.of("RESOURCE_GROUP", group.name(), "FUNCTION_APP", app.name())))
         .triggers(functionPackage.sha256())
         .build(), child(deployDependencies.toArray(Resource[]::new)));
@@ -583,9 +602,7 @@ public class FunctionsApp extends ComponentResource {
     var app = new WebApp(appName, appArgs.build(), child());
     var storageAccess = storageAccess(appName + "-storage", storage, app);
     var deploy = new Command(appName + "-deploy-package", CommandArgs.builder()
-        .create(shell(List.of("az", "functionapp", "deployment", "source", "config-zip", "--resource-group",
-            "$RESOURCE_GROUP", "--name", "$FUNCTION_APP", "--src",
-            adminApp.functionPackage().file().toAbsolutePath().toString())))
+        .create(deployPackage(adminApp.functionPackage()))
         .environment(environment(Map.of("RESOURCE_GROUP", group, "FUNCTION_APP", app.name())))
         .triggers(adminApp.functionPackage().sha256())
         .build(), child(storageAccess));

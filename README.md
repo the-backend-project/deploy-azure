@@ -74,6 +74,11 @@ a web server to which the Functions host proxies every request. Flex Consumption
 the deployment package is built from the file system of the image: the executable along with the C library it is
 linked with, and a launcher script which passes the port the Functions host chooses on to the application in `PORT`.
 
+Each function app uploads its package to a storage account of its own, with a role on the account that the same
+deployment assigns. Azure may take minutes to apply a new role assignment, so the deploying machine repeats the upload,
+`az functionapp deployment source config-zip`, every 10 seconds for up to 5 minutes while the storage account refuses
+it with 403, and fails with the last error after that. Any other error fails the upload at once.
+
 ## What an application has to do
 
 This is what the deployment relies on an application to do, and all it relies on. The test application in
