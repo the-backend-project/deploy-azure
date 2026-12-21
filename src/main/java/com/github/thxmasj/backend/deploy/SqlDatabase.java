@@ -1,6 +1,7 @@
 package com.github.thxmasj.backend.deploy;
 
-import com.pulumi.azurenative.authorization.AuthorizationFunctions;
+import com.pulumi.azurenative.managedidentity.UserAssignedIdentity;
+import com.pulumi.azurenative.managedidentity.UserAssignedIdentityArgs;
 import com.pulumi.azurenative.network.PrivateDnsZoneGroup;
 import com.pulumi.azurenative.network.PrivateDnsZoneGroupArgs;
 import com.pulumi.azurenative.network.PrivateEndpoint;
@@ -19,6 +20,7 @@ import com.pulumi.azurenative.sql.enums.AdministratorType;
 import com.pulumi.azurenative.sql.enums.FreeLimitExhaustionBehavior;
 import com.pulumi.azurenative.sql.enums.MinimalTlsVersion;
 import com.pulumi.azurenative.sql.enums.PrincipalType;
+import com.pulumi.azurenative.sql.enums.ServerPublicNetworkAccessFlag;
 import com.pulumi.azurenative.sql.inputs.ServerExternalAdministratorArgs;
 import com.pulumi.azurenative.sql.inputs.SkuArgs;
 import com.pulumi.core.Output;
@@ -35,21 +37,24 @@ import java.util.regex.Pattern;
 /// keep their state in, each in a schema of its own, see [FunctionsAppArgs.Database]. It is in a resource group of its
 /// own, so that the applications may be deployed and destroyed independently of it.
 ///
-/// The server allows Microsoft Entra authentication only. Its administrator is the principal the Azure CLI is logged in
-/// as, see [SqlDatabaseArgs#administrator()]. Each application lets the machine deploying it through the firewall with
-/// a rule of its own, as provisioning connects from there. The function apps reach the server
+/// The server allows Microsoft Entra authentication only. Its administrator is a user-assigned managed identity of its
+/// own, [#ADMINISTRATOR], in its resource group, which each application provisions the database as, from a function
+/// app of its own that has the identity, see [ProvisionDatabase]. No principal outside Azure, such as the one deploying,
+/// logs in to the database. The function apps reach the server
 ///
-/// - through the firewall, which lets through Azure services, those of every Azure customer, or
+/// - through the firewall, which lets through Azure services, those of every Azure customer, and nothing else, or
 /// - in a virtual network given in [SqlDatabaseArgs#virtualNetworkId()], at a private endpoint of the server in its
 ///   subnet of private endpoints, whose address the network's private DNS zone resolves the server's host name to. The
-///   firewall then lets through the deploying machines only, so only the function apps integrated with the network
-///   reach the server from Azure.
+///   server's public endpoint is then disabled, so only the function apps integrated with the network reach it.
 public final class SqlDatabase extends ComponentResource {
 
   private static final Pattern DATABASE_ID = Pattern.compile(
-      "/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\\.Sql/servers/([^/]+)/databases/([^/]+)",
+      "(/subscriptions/[^/]+/resourceGroups/([^/]+))/providers/Microsoft\\.Sql/servers/([^/]+)/databases/([^/]+)",
       Pattern.CASE_INSENSITIVE);
   private static final double GB = 1024.0 * 1024 * 1024;
+  /// The name of the user-assigned managed identity that is the server's Microsoft Entra administrator, in the resource
+  /// group of the database, which holds nothing else of the kind
+  static final String ADMINISTRATOR = "sql-administrator";
 
   private final Output<String> databaseId;
   private final Output<DiagramModel.Database> diagram;
@@ -60,27 +65,29 @@ public final class SqlDatabase extends ComponentResource {
     super("tits:azure:SqlDatabase", name, options);
     if (!name.matches("[a-z][a-z0-9-]{0,39}"))
       throw new IllegalArgumentException("Name must be lower case letters, digits and hyphens, but is " + name);
-    // The diagram shows nothing of the administrator, and doesn't need the Azure CLI
-    DatabaseAdministrator administrator = args.administrator() != null ? args.administrator()
-        : DiagramModel.drawing ? new DatabaseAdministrator("administrator", PrincipalType.User)
-        : DatabaseAdministrator.azureCli();
-
     var child = CustomResourceOptions.builder().parent(this).build();
     var group = new ResourceGroup(name, ResourceGroupArgs.Empty, child);
+    // Named, rather than by Pulumi, so that the applications find it in the resource group of the database they are given
+    var administrator = new UserAssignedIdentity(name + "-administrator", UserAssignedIdentityArgs.builder()
+        .resourceGroupName(group.name())
+        .resourceName(ADMINISTRATOR)
+        .build(), child);
     // Pulumi adds a random suffix to the name, which must be globally unique, as it is the first label of the host name
     var server = new Server(name, ServerArgs.builder()
         .resourceGroupName(group.name())
         .version("12.0")
-        .administrators(AuthorizationFunctions.getClientConfig().applyValue(c ->
-            ServerExternalAdministratorArgs.builder()
-                .administratorType(AdministratorType.ActiveDirectory)
-                .azureADOnlyAuthentication(true)
-                .login(administrator.login())
-                .principalType(administrator.principalType())
-                .sid(c.objectId())
-                .tenantId(c.tenantId())
-                .build()))
+        .administrators(ServerExternalAdministratorArgs.builder()
+            .administratorType(AdministratorType.ActiveDirectory)
+            .azureADOnlyAuthentication(true)
+            .login(administrator.name())
+            .principalType(PrincipalType.Application)
+            .sid(administrator.principalId())
+            .tenantId(administrator.tenantId())
+            .build())
         .minimalTlsVersion(MinimalTlsVersion._1_2)
+        .publicNetworkAccess(args.virtualNetworkId() == null
+            ? ServerPublicNetworkAccessFlag.Enabled
+            : ServerPublicNetworkAccessFlag.Disabled)
         .build(), child);
     var databaseArgs = DatabaseArgs.builder()
         .resourceGroupName(group.name())
@@ -158,16 +165,21 @@ public final class SqlDatabase extends ComponentResource {
     return diagram;
   }
 
-  static String resourceGroup(String databaseId) {
-    return parse(databaseId).group(1);
+  /// The resource id of the identity that is the administrator of the server of the database, see [#ADMINISTRATOR]
+  static String administratorId(String databaseId) {
+    return parse(databaseId).group(1) + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" + ADMINISTRATOR;
   }
 
-  static String serverName(String databaseId) {
+  static String resourceGroup(String databaseId) {
     return parse(databaseId).group(2);
   }
 
-  static String databaseName(String databaseId) {
+  static String serverName(String databaseId) {
     return parse(databaseId).group(3);
+  }
+
+  static String databaseName(String databaseId) {
+    return parse(databaseId).group(4);
   }
 
   private static Matcher parse(String databaseId) {

@@ -120,4 +120,8 @@ config:
   deployerIp:
     type: string
     default: ""
-    description: Public IP address of the deploying machine, let through the database firewall, and to the function app of the migrate admin process. Looked up by default.
+    description: Public IP address of the deploying machine, the only one let through to the function apps provisioning the database and running the migrate admin process. Looked up by default.
+  provisionImage:
+    type: string
+    default: ""
+    description: The image provisioning the database, built by provision/Dockerfile, which the package of its function app is built from. By default the one published with this version of deploy-azure.

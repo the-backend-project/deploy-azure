@@ -22,10 +22,11 @@ unless it is given those of another stack (see [Sharing a database](#sharing-a-d
 [The virtual network](#the-virtual-network)):
 
 - ‡ An Azure SQL server with a serverless database, in a resource group of their own, and a firewall rule letting
-  through Azure services, or, in a virtual network, a private endpoint in it instead. The server allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
-  only, so there are no passwords. Its administrator is the user or service principal the Azure CLI is logged in as.
-  Each application has a schema, a role and users of its own in the database.
-- † A firewall rule of the application on the database server, letting through the deploying machine.
+  through Azure services, or, in a virtual network, a private endpoint in it and no public endpoint instead. The server
+  allows [Microsoft Entra authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview)
+  only, so there are no passwords. Its administrator is a user-assigned managed identity of its own, `sql-administrator`
+  in its resource group (see [The server administrator](#the-server-administrator)). Each application has a schema, a
+  role and users of its own in the database.
 - A function app on the Flex Consumption plan, with a storage account for the Functions host and the deployment
   package, which the app accesses with its system-assigned managed identity.
 - A user-assigned managed identity, which the application reads its secrets as, and logs in to the database as.
@@ -33,6 +34,10 @@ unless it is given those of another stack (see [Sharing a database](#sharing-a-d
   of the function app are [Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references)
   to them, which the Functions host resolves with the user-assigned identity. See [Secrets](#secrets).
 - † Another user-assigned managed identity, which the migrate admin process logs in to the database as.
+- † Another function app on the Flex Consumption plan, with a storage account of its own, which provisions the
+  database, from a package built from the image of deploy-azure's `ProvisionDatabase`, not from the application's. It
+  has the identity of the server administrator, and lets only the deploying machine through. See
+  [Provisioning in Azure](#provisioning-in-azure).
 - † Another function app on the Flex Consumption plan, with a storage account of its own, which runs the migrate admin
   process from a package built from the image, once for each image. It has the identity of the migrate admin process,
   not that of the application, and lets only the deploying machine through. See
@@ -48,17 +53,18 @@ unless it is given those of another stack (see [Sharing a database](#sharing-a-d
 
 Deploying then runs three steps:
 
-1. Provisions the database, from the deploying machine: contained database users for the managed identities of the
-   application and of the migrate admin process, named after the application, and the role which the migrate admin
-   process grants access to the schema. This is the counterpart of the `database/init-*.sql` of the apps for local runs.
+1. Deploys the package provisioning the database to its function app, and provisions the database there, as the
+   server administrator: contained database users for the managed identities of the application and of the migrate
+   admin process, named after the application, and the role which the migrate admin process grants access to the
+   schema. This is the counterpart of the `database/init-*.sql` of the apps for local runs.
 2. Deploys the package of the migrate admin process to its function app, and runs the migrate admin process there, as
-   its managed identity. The deploying machine waits for it to exit, and prints what it wrote.
+   its managed identity.
 3. Deploys the application to the function app.
 
-Only the first step logs in to the database as the server administrator, with an access token from
-`az account get-access-token`. Code from the application's image, which is built from its dependencies, never runs
-with the rights of the administrator: the migrate admin process may only create schemas and tables, see
-[who runs what](#who-runs-what).
+The deploying machine calls the functions of the first two steps, waits for them to answer, and prints what they did.
+It never connects to the database itself. Only the first step logs in as the server administrator, and it runs nothing
+from the application's image. Code from the image, which is built from its dependencies, never runs with the rights of
+the administrator: the migrate admin process may only create schemas and tables, see [who runs what](#who-runs-what).
 
 Each step runs again when its inputs change, so a new image is migrated and deployed by running `pulumi up` again. For
 an application without a database, deploying runs the last step only.
@@ -143,13 +149,14 @@ The apps of the backend project write these lines with its `JsonLinesListener` (
 ## Requirements
 
 - Java 25 and Maven 3.9 or later
-- [Docker](https://docs.docker.com/get-docker/), to pull or build the image, and build the deployment packages from it
-- `curl`, which calls the function running the migrate admin process
+- [Docker](https://docs.docker.com/get-docker/), to pull or build the image, and build the deployment packages from it,
+  and to pull the image provisioning the database
+- `curl`, which calls the functions provisioning the database and running the migrate admin process
 - The [Pulumi CLI](https://www.pulumi.com/docs/iac/download-install/)
 - The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), logged in with `az login` to a subscription
-  where you may create role assignments, for example as Owner. Pulumi uses the same login. The user or service
-  principal logged in becomes the Microsoft Entra administrator of the database server, so deploy the stack again with
-  the same login, or the administrator changes to the new one.
+  where you may create role assignments, for example as Owner. Pulumi uses the same login. It doesn't log in to the
+  database: the server's administrator is a managed identity, which the deployment assigns to the function app
+  provisioning the database, so any principal with these rights may deploy a stack.
 - The resource providers of the deployed resources registered in the subscription. A new subscription has none of them,
   and registering them is free:
 
@@ -322,11 +329,12 @@ pulumi config set databaseRole Portal
 
 Each application keeps a schema, a role, users and managed identities of its own in the shared database, as the apps
 do in a shared local database, so give each a `databaseSchema` and a `databaseRole` no other application uses. Its
-users are named after the application, its `name`, and its migrate admin process runs in a function app of its own. The
-settings of the database itself, from `databaseCollation` to `databaseMaxSize`, are those of the stack which creates
-it, and are ignored by the others. Each stack lets the machine deploying it through the database firewall with a rule
-of its own. The stack which created the database must be destroyed last, as destroying it deletes it, and with it the
-data of every application.
+users are named after the application, its `name`, and its provisioning and its migrate admin process run in function
+apps of its own. The function app provisioning the database is assigned the server's administrator, the managed
+identity in the database's resource group, by each stack, which finds it there from `databaseId`. The settings of the
+database itself, from `databaseCollation` to `databaseMaxSize`, are those of the stack which creates it, and are
+ignored by the others. The stack which created the database must be destroyed last, as destroying it deletes it, and
+with it the data of every application.
 
 Sharing saves the storage of a database for every application but one, which is
 billed by its maximum size, 32 GB unless `databaseMaxSize` says otherwise. A request which goes through several
@@ -340,10 +348,11 @@ process: run with `migrate`, its entry point would serve HTTP instead, and the d
 until it gives up. Deploy it without a database, by leaving `database` out or setting it to `false`.
 
 The stack then has none of the resources marked † or ‡ in [What is deployed](#what-is-deployed): no database server,
-database, firewall rules, managed identity of the migrate admin process, or function app of the migrate admin process.
+database, managed identity of the migrate admin process, or function apps provisioning the database and running the
+migrate admin process.
 The function app has no `DATABASE_*` app settings, the package is deployed without a
 migration, and the stack has no outputs `databaseServer` and `databaseName`. The settings of the database, from
-`migrateArgs` to `databaseId` and `deployerIp` in [Configuration](#configuration), are ignored.
+`migrateArgs` to `databaseId`, `deployerIp` and `provisionImage` in [Configuration](#configuration), are ignored.
 
 ### The virtual network
 
@@ -359,7 +368,7 @@ The stack then creates, in a resource group of its own, and exports as `virtualN
 
 - **A virtual network**, `10.0.0.0/16`, with two subnets.
 - **A subnet for the function apps**, `functions`, `10.0.0.0/22`, delegated to `Microsoft.App/environments`, which
-  the function apps of the application and of its migrate admin process are integrated with
+  the function apps of the application, of its provisioning and of its migrate admin process are integrated with
   ([virtual network integration](https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan#virtual-network-integration)).
   A function app on Flex Consumption sends all its outbound traffic through it. It keeps reaching the internet, as a
   delegated subnet keeps the outbound access of its service, so it needs no NAT gateway. Each instance of a function
@@ -370,9 +379,11 @@ The stack then creates, in a resource group of its own, and exports as `virtualN
 A database the stack creates then gets a
 [private endpoint](https://learn.microsoft.com/azure/azure-sql/database/private-endpoint-overview) in the subnet of
 private endpoints, which the private DNS zone resolves the host name of the server to, in the network only. The
-server has no firewall rule for Azure services, so it takes connections from the network, and at its public endpoint
-from the deploying machines only, which provision the database (see [Who runs what](#who-runs-what)). The applications
-don't notice: `DATABASE_HOST` is the same host name, which resolves to the private endpoint in the network.
+server's public endpoint is disabled (`publicNetworkAccess: Disabled`), with no firewall rules, so it takes connections
+from the network only: from the stack's function apps. Nothing outside Azure reaches the database, not even the
+deploying machine, which calls the function app provisioning it instead (see [Who runs what](#who-runs-what)). The
+applications don't notice: `DATABASE_HOST` is the same host name, which resolves to the private endpoint in the
+network.
 
 Other stacks join the network by setting `virtualNetworkId` to its output, as with a shared database:
 
@@ -524,9 +535,9 @@ set, and sets its variables:
 | `PULUMI_SECRETS_PROVIDER` | `azurekeyvault://<vault>.vault.azure.net/keys/pulumi` |
 
 Running it again adds only what is missing, and replaces the subject of the federated credential if the repository's
-setting has changed since. The service principal deploying a stack becomes the Entra administrator of
-its database servers, see [The server administrator](#the-server-administrator): deploy a stack either from the workflow
-or from a machine, not both, or the administrator changes with each.
+setting has changed since. The service principal doesn't log in to the databases, whose administrator is a managed
+identity of their own (see [The server administrator](#the-server-administrator)), so a stack may be deployed from the
+workflow and from a machine alike.
 
 To work with the same stacks from a machine, log in to the backend with the Azure CLI's login:
 
@@ -567,7 +578,7 @@ its own, which a static method named after the group starts, e.g. `FunctionsAppA
 |---|---|
 | `FunctionsAppArgs` | `image`, `workDirectory`, `virtualNetworkId` |
 | `Environment` | `variables`, `secrets`, `urlVariables`: `environment`, `secretEnvironment` and `urlEnvironment` of the configuration, and `outputs` |
-| `Database` | `schema`, `role`, `databaseId`, which its builder `database(schema, role, databaseId)` is given, and `migrateArgs`, `deployerIp` |
+| `Database` | `schema`, `role`, `databaseId`, which its builder `database(schema, role, databaseId)` is given, and `migrateArgs`, `deployerIp`, `provisionImage` |
 | `Scale` | `instanceMemory`, `maximumInstanceCount` |
 | `Alerts` | `emails`, `frequency` |
 | `Functions` | `definitions`, `hostExtensions` |
@@ -584,8 +595,7 @@ creates no database of its own either: the program creates it with the component
 another stack, and gives the application its resource id, `databaseId()`, along with its schema and role. Several
 applications given the same id share it (see [Sharing a database](#sharing-a-database)). The settings of the database,
 `collation`,
-`minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `freeLimitExhaustionBehavior`, `maxSize` and
-`administrator`, are in
+`minCapacity`, `maxCapacity`, `autoPauseDelay`, `useFreeLimit`, `freeLimitExhaustionBehavior` and `maxSize`, are in
 `SqlDatabaseArgs`, built with `SqlDatabaseArgs.sqlDatabaseArgs()`, along with `virtualNetworkId`, the network the
 server gets a private endpoint in. The component `VirtualNetwork` creates the network of
 [The virtual network](#the-virtual-network), whose `virtualNetworkId()` both `FunctionsAppArgs` and `SqlDatabaseArgs`
@@ -655,8 +665,9 @@ var args = functionsAppArgs("ncpeh-portal")
     .build();
 ```
 
-`ProvisionDatabase` runs on the deploying machine in a JVM of its own, with the class path of the program, so the
-program must run from a class path, as Pulumi's Java runtime does.
+`ProvisionDatabase` runs in Azure, from the image `provisionImage` of `Database`, which is by default the one published
+with the version of deploy-azure the program depends on (see [Provisioning in Azure](#provisioning-in-azure)). The
+deploying machine pulls it with Docker.
 
 ## The deployment diagram
 
@@ -665,8 +676,8 @@ that it can't drift from what is deployed. It runs the program with the configur
 which create nothing: drawing needs neither Azure nor Docker, and `FunctionsApp` neither inspects nor exports its image
 then. It shows:
 
-- what the components create: the function app of each application and its Key Vault, and the function app of its
-  migrate admin process for an application with a database, the SQL server with its database, and the Event Hubs
+- what the components create: the function app of each application and its Key Vault, and the function apps of its
+  provisioning and of its migrate admin process for an application with a database, the SQL server with its database, and the Event Hubs
   namespace with its event hubs. A database, network or namespace of another stack, given by its resource id, is shown
   too, and says so. Each is labelled with the name of its resource, as a Key Vault is with the one in the stack output
   `keyVaultName`.
@@ -676,12 +687,13 @@ then. It shows:
   integrated with it, is drawn outside it. As a function app in a network is in the resource group of its application,
   not in that of the network, the resource groups aren't drawn as boxes: the legend says which resources share one.
 - on each function app, its deployment package, named after the image it is built from, and marked `migrate` for the
-  migrate admin process.
+  migrate admin process. That of provisioning is named after its image, `deploy-azure-provision`.
 - the communication paths: HTTPS from an application to each one whose URL is in its environment (`outputs` or
-  `variables`, not `secrets`), TDS from each application with a database, and from its migrate admin process, to the SQL
-  server, or to its private endpoint, for an application in its network, and from there on to the server, and Kafka to
+  `variables`, not `secrets`), TDS from each application with a database, from its provisioning and from its migrate
+  admin process, to the SQL server, or to its private endpoint, for an application in its network, and from there on to the server, and Kafka to
   the namespace from each application with an `EventHubsAccess` of its name.
-- a note on the SQL server with its firewall rules, private endpoint and authentication, and a legend saying which
+- a note on the SQL server with its firewall rule for Azure services, or its private endpoint and disabled public
+  endpoint, and its authentication, and a legend saying which
   paths reach public endpoints, and that a function app in a subnet sends its outbound traffic through it.
 
 The icons are Microsoft's [Azure architecture icons](https://learn.microsoft.com/azure/architecture/icons/), V25, which
@@ -701,7 +713,8 @@ A program of your own draws its diagram the same way, from a mode of its own bes
 aren't resources of the program, such as the callers from outside Azure and the deploying machine, are the
 application's to add, in PlantUML given to `outside`. Their paths reach the nodes of the diagram by their aliases: a
 function app's is its name with `_` for `-`, as in `identity_provider`, its Key Vault's that with `_vault` added, the
-function app of its migrate admin process's that with `_migrate` added, and an SQL server's, a network's or a
+function apps of its provisioning and its migrate admin process's that with `_provision` and `_migrate` added, and an
+SQL server's, a network's or a
 namespace's the name of its component the same way, such as `hello_world_db`. A private endpoint's is that of its
 server with `_endpoint` added, and a subnet's that of its network with `_functions` or `_private_endpoints` added. The
 diagram is drawn from the top down, so a node with a path into Azure comes above it.
@@ -730,21 +743,28 @@ login presents an Entra access token for Azure SQL, whose resource is `https://d
 
 ### The server administrator
 
-The administrator of the server is the principal the Azure CLI is logged in as when deploying: a user, or a service
-principal, e.g. in CI. Its name and type come from `az account show`, and its object id and tenant from the login
-Pulumi uses, which is the same. Provisioning logs in as the administrator with a token from
-`az account get-access-token`, which is valid for about an hour and is not renewed. That is enough for this short step.
+The administrator of the server is a user-assigned managed identity which `SqlDatabase` creates with the server,
+`sql-administrator` in the resource group of the database. Each stack with an application using the database assigns it
+to the function app provisioning the database, which it finds from `databaseId`, also when another stack created the
+database. Assigning an identity is an action on it in Azure RBAC, which Contributor allows, so it needs no
+permissions in Microsoft Entra ID, which creating a group as the administrator would.
+
+No principal outside Azure logs in to the database, the one deploying neither: the deploying machine calls the
+function app provisioning the database instead. Azure gives tokens of a managed identity only to the resources it is
+assigned to, so to inspect the database, make yourself the administrator for a while (see
+[Limitations](#limitations)).
 
 ### Who runs what
 
 | Step | Runs | Where | Logs in to the database as | May |
 |---|---|---|---|---|
-| Provisioning | `ProvisionDatabase` of deploy-azure | The deploying machine | The server administrator | Anything |
+| Provisioning | `ProvisionDatabase` of deploy-azure, from its own image | The function app provisioning the database | The server administrator, a managed identity | Anything |
 | Migration | The application's image, with `migrateArgs` | The function app of the migrate admin process | The user `<name>-migrate`, a managed identity | Create schemas and tables, and grant access to what it owns |
 | The application | The application's image | The function app | The user `<name>`, a managed identity | What the migrate admin process granted its role |
 
-The migrate admin process runs in Azure because the deploying machine can't get tokens for a managed identity: Azure
-gives them to the resources the identity is assigned to only. Its user in the database has `CREATE SCHEMA` and
+Provisioning and the migrate admin process run in Azure because the deploying machine can't get tokens for a managed
+identity: Azure gives them to the resources the identity is assigned to only. Provisioning also needs to be in the
+virtual network, if there is one, as the server is reached there only. The migrate admin process's user in the database has `CREATE SCHEMA` and
 `CREATE TABLE` and nothing else, as the `migrate` services of the apps have for local runs. It owns the schemas it
 creates, which lets it create tables in them and grant the application's role access to them.
 
@@ -770,6 +790,33 @@ status. A custom handler, as the application runs as, must serve HTTP, which the
   to the Application Insights of the application.
 - **Its time.** Azure's front end waits at most 230 seconds for an HTTP response, so the function stops a migrate admin
   process still running after 200 seconds, and answers with the status 124. See [Limitations](#limitations).
+
+### Provisioning in Azure
+
+Provisioning runs in a function app of its own, `<name>-provision` with a random suffix, on a Flex Consumption plan of
+its own, integrated with the subnet of function apps if the application is in a virtual network, as the migrate admin
+process's is. Its package is built from an image of deploy-azure, not from the application's: `ProvisionDatabase` as a
+native executable, built with GraalVM as the apps of the backend project are, which serves HTTP as a custom handler, as
+the application does.
+
+- **Its image.** `provision/Dockerfile` builds it, and each release publishes it as
+  `ghcr.io/the-backend-project/deploy-azure-provision:<version>`, and the library with it pinned by its digest as the
+  default of `provisionImage`. The program of this repository, built from `main`, takes the one the workflow Build last
+  published from `main`, `ghcr.io/the-backend-project/deploy-azure-provision:main`. `provisionImage` takes another one,
+  such as one built locally while changing `ProvisionDatabase` (see [Building and testing](#building-and-testing)).
+- **Its identity.** The function app has the managed identity that is the server's administrator, besides the
+  system-assigned one which accesses its storage account. It gets a token of the administrator from the identity
+  endpoint of Azure Functions when it is called, and nothing else in the stack has the identity.
+- **Its environment.** Its app settings are what it provisions: the host and name of the database, the names and client
+  ids of the users of the application and the migrate admin process, the role, the schema, and the client id of the
+  administrator.
+- **Running it.** After deploying the package, the deploying machine calls the function, at `https://<host>/provision`,
+  as it calls that of the migrate admin process: with a function key, which every request to the function app needs,
+  and from `deployerIp`, the only address let through. The function answers with what it provisioned, and with its
+  exit status in a header. It runs again when the package or its environment changes.
+
+The function app holds the rights of the administrator for as long as it exists. It scales to zero between
+deployments, and only the deploying machine, with a function key, reaches it.
 
 `<name>` is the application's `name`, as the database may be shared with other applications. Provisioning changes the
 application's own users, role and schema only, `databaseSchema`.
@@ -840,7 +887,7 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 |---|---|---|
 | `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
-| `database` | `false` | Whether the application has a database, which the stack creates unless `databaseId` is set. See [The database](#the-database). With `false`, the settings of the database, from `migrateArgs` to `databaseId`, and `deployerIp` are ignored. See [An application without a database](#an-application-without-a-database). |
+| `database` | `false` | Whether the application has a database, which the stack creates unless `databaseId` is set. See [The database](#the-database). With `false`, the settings of the database, from `migrateArgs` to `databaseId`, `deployerIp` and `provisionImage` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
 | `environment` | `{}` | Additional environment variables for the application and the migrate admin process |
 | `secretEnvironment` | `{}` | Additional environment variables for the application only, set with `--secret`. They are encrypted in the stack configuration and state, and kept in a Key Vault, which the app settings refer to. See [Secrets](#secrets). |
@@ -867,7 +914,8 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 | `kafkaTriggers` | `[]` | Functions whose Kafka triggers deliver the records of an event hub to the application, each with `function`, `topic` and `consumerGroup`, which defaults to the function's name |
 | `virtualNetwork` | `false` | Whether the stack creates a virtual network, which the function apps are integrated with, and the database the stack creates gets a private endpoint in. See [The virtual network](#the-virtual-network). |
 | `virtualNetworkId` | | Resource id of the virtual network of another stack, its output `virtualNetworkId`, which the function apps are integrated with |
-| `deployerIp` | Looked up | Public IP address of the deploying machine, let through the database firewall, and to the function app of the migrate admin process |
+| `deployerIp` | Looked up | Public IP address of the deploying machine, the only one let through to the function apps provisioning the database and running the migrate admin process |
+| `provisionImage` | The one published with this version | The image provisioning the database, built by `provision/Dockerfile`. See [Provisioning in Azure](#provisioning-in-azure). |
 
 Structured values are set with `--path`, for example `pulumi config set --path 'environment.DATABASE_POOL_SIZE' 5`
 and `pulumi config set --path 'alertEmails[0]' operations@example.com`.
@@ -892,7 +940,7 @@ az monitor app-insights query \
 - What the migrate admin process wrote is printed by `pulumi up` when it has exited, and is among the traces in
   Application Insights, from the function app of the migrate admin process, whose name `az functionapp list
   --resource-group "$(pulumi stack output resourceGroupName)" --output table` lists, ending in `-migrate` and a random
-  suffix.
+  suffix. So is what provisioning did, from the function app ending in `-provision`.
 - The events of the application are among its lines, as JSON (see [The lines for monitoring](#the-lines-for-monitoring)).
   For the apps of the backend project, see [finding the events](https://the-backend-project.github.io/backend/monitoring/#finding-the-events).
   Every line is collected, as the deployment excludes traces from the sampling of the Functions host.
@@ -917,13 +965,18 @@ az monitor app-insights query \
   `BillOverUsage` it is billed instead, and can't go back to `AutoPause`. Only a new database can be made free: Azure
   doesn't convert an existing database, so changing `databaseUseFreeLimit` of a deployed database is expected to fail
   rather than replace it, and destroying and recreating the database loses its data.
-- **The database administrator is a single principal.** The server's Entra administrator is whoever deploys the stack
-  creating it. To let others administer the database, a group would be the administrator instead, but that is not
-  configurable. The stacks sharing a database provision it as the administrator, so they must be deployed with the
-  same login.
+- **No one logs in to the database from outside Azure.** The server's Entra administrator is its managed identity, and
+  in a virtual network the server has no public endpoint, so the database can't be inspected from a machine as it
+  is. An Owner of the subscription can make themselves the administrator for a while, with
+  `az sql server ad-admin create`, and, in a network, enable public access with a firewall rule for their address, but
+  the next `pulumi up` sets the identity and the settings back. An opt-in to keep a deploying machine's access is not
+  configurable.
+- **The function app provisioning the database holds the rights of the administrator.** It exists as long as the
+  stack, scaled to zero between deployments, and only `deployerIp` with a function key reaches it. Its keys are not
+  rotated, and it isn't stopped between deployments.
 - **A shared database is shared in everything.** The applications sharing a database share its vCores, up to
   `databaseMaxCapacity`, and its size: one application's load slows the others, and when the database pauses, resumes
-  or fails, it does so for all of them. Its users and roles are separate, but its administrator, firewall and backups
+  or fails, it does so for all of them. Its users and roles are separate, but its administrator, network access and backups
   are the same. Applications which must not affect each other need a database each.
 - **A secret removed is kept for 7 days.** Removing a variable from `secretEnvironment` deletes its secret, which Key
   Vault keeps as deleted for 7 days. Adding it again within that time fails, as the name is taken, unless the deleted
@@ -931,16 +984,20 @@ az monitor app-insights query \
 - **The URL is that of the function app.** The function app is named by the deployment, with a random suffix, so that
   its URL is known when its settings are. Custom domains are not set up, and `urlEnvironment` does not follow them.
 - **The database is public, unless in a virtual network.** Without [the virtual network](#the-virtual-network), it is
-  reachable from all of Azure and from the deploying machine, protected by its firewall and Entra authentication. In
-  one, it is reachable from the network and the deploying machine only. The Key Vaults, storage accounts and Event
+  reachable from all of Azure, protected by its firewall rule for Azure services and Entra authentication. In one, its
+  public endpoint is disabled, and it is reachable from the network only. The Key Vaults, storage accounts and Event
   Hubs namespaces are public either way.
 - **The virtual network hasn't been deployed yet.** The network, the integration of the function apps and the private
   endpoint are created as Azure's documentation describes them, and drawn by the tests, but not yet deployed. Check
-  after deploying an application with a database in a network that it and its migrate admin process reach the
-  database, and that its Key Vault references resolve and its function app reaches its storage account, now that its
+  after deploying an application with a database in a network that it, its provisioning and its migrate admin process
+  reach the database, with its public endpoint disabled, and that its Key Vault references resolve and its function app reaches its storage account, now that its
   traffic goes through the network.
-- **The deploying machine needs access.** Provisioning runs on the deploying machine, which must reach the database on
-  port 1433, and which calls the function of the migrate admin process over HTTPS.
+- **The deploying machine needs access.** It calls the functions provisioning the database and running the migrate admin
+  process over HTTPS, and needs to pull the image provisioning the database from ghcr.io.
+- **Provisioning in a function app hasn't run in Azure yet.** It replaced provisioning from the deploying machine as the
+  principal deploying. The image, the package and the call are checked by the tests and locally, but not yet deployed:
+  check after deploying an application with a database that provisioning ran as the server's managed identity, also
+  from a second stack sharing the database.
 - **A migration must finish within 200 seconds.** The function of the migrate admin process answers within an HTTP
   request, which Azure's front end ends after 230 seconds, so it stops a migrate admin process still running after 200
   seconds, and the deployment fails. A longer migration would need the function to start it, and the deploying machine
@@ -993,12 +1050,27 @@ builds the program and runs the tests. They check the deployment against
   the test pulls it as a deployment does: it gets no database, so it must serve without one, and its endpoint `/` is
   expected to answer 200, with no check of what it answers or writes. The package runs on the machine itself, which
   must be `linux/amd64`, as Azure Functions is, and as the runners of CI are.
+- `ProvisionDatabaseTest` calls the function of `ProvisionDatabase` on the JVM, and `ProvisionImageTest` calls it in
+  the native executable of [`provision/Dockerfile`](provision/Dockerfile), run from its package as the Functions host
+  does. Both give it an identity endpoint of their own and a database host that refuses connections, and check that it
+  asks for a token of the administrator and answers with the driver's error and the exit status 1.
+  `bin/test-application.sh` builds the image as `deploy-azure-provision` and runs `ProvisionImageTest` with it, which is
+  skipped otherwise.
 
 The tests have no database and don't deploy to Azure, so they don't run a migrate admin process: a local database would
 be logged in to with passwords, where Azure uses managed identities, and provisioned unlike
 [`ProvisionDatabase`](src/main/java/com/github/thxmasj/backend/deploy/ProvisionDatabase.java) does it. After a change
 to what is deployed, or to the database or the migrate admin process, deploy the hello world demo and the identity
 provider of the backend project as described above, and check that they answer.
+
+A deployment from this repository takes the image provisioning the database last published from `main`, unless
+`provisionImage` names another one. After a change to `ProvisionDatabase` or `provision/Dockerfile`, build the image
+and deploy with it, before the change is on `main`:
+
+```shell
+docker build --platform linux/amd64 -f provision/Dockerfile -t deploy-azure-provision .
+pulumi config set provisionImage deploy-azure-provision
+```
 
 ### Dependency checksums
 
@@ -1021,5 +1093,9 @@ with `/release`. Below 1.0.0 the version is the next minor version if one of the
 has the label `breaking`, which a pull request that a repository using the library has to adapt to gets, with a
 section `## How to adapt`, and the next patch version otherwise. The workflow
 [Publish package to GitHub Packages](.github/workflows/maven-deploy.yml), which the release starts, then sets the
-version of the pom to the tag and publishes the library, and the release opens an issue in each repository of the
-organization whose poms use it. The pom on `main` keeps the version `0-SNAPSHOT`, which a release doesn't change.
+version of the pom to the tag, publishes the image provisioning the database as
+`ghcr.io/the-backend-project/deploy-azure-provision:<version>`, and then the library, with that image pinned by its
+digest as the default of `provisionImage`, and the release opens an issue in each repository of the organization whose
+poms use it. The workflow [Build](.github/workflows/build.yml) publishes the image of each commit on `main` as
+`ghcr.io/the-backend-project/deploy-azure-provision:main`. The package of the image on ghcr.io must be public, so that
+deploying machines pull it without logging in. The pom on `main` keeps the version `0-SNAPSHOT`, which a release doesn't change.

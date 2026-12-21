@@ -9,16 +9,17 @@ import com.pulumi.azurenative.authorization.AuthorizationFunctions;
 import com.pulumi.azurenative.authorization.RoleAssignment;
 import com.pulumi.azurenative.authorization.RoleAssignmentArgs;
 import com.pulumi.azurenative.authorization.enums.PrincipalType;
+import com.pulumi.azurenative.managedidentity.ManagedidentityFunctions;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentity;
 import com.pulumi.azurenative.managedidentity.UserAssignedIdentityArgs;
+import com.pulumi.azurenative.managedidentity.inputs.GetUserAssignedIdentityArgs;
+import com.pulumi.azurenative.managedidentity.outputs.GetUserAssignedIdentityResult;
 import com.pulumi.azurenative.operationalinsights.Workspace;
 import com.pulumi.azurenative.operationalinsights.WorkspaceArgs;
 import com.pulumi.azurenative.operationalinsights.enums.WorkspaceSkuNameEnum;
 import com.pulumi.azurenative.operationalinsights.inputs.WorkspaceSkuArgs;
 import com.pulumi.azurenative.resources.ResourceGroup;
 import com.pulumi.azurenative.resources.ResourceGroupArgs;
-import com.pulumi.azurenative.sql.FirewallRule;
-import com.pulumi.azurenative.sql.FirewallRuleArgs;
 import com.pulumi.azurenative.sql.SqlFunctions;
 import com.pulumi.azurenative.sql.inputs.GetServerArgs;
 import com.pulumi.azurenative.sql.outputs.GetServerResult;
@@ -57,7 +58,6 @@ import com.pulumi.resources.ComponentResource;
 import com.pulumi.resources.ComponentResourceOptions;
 import com.pulumi.resources.CustomResourceOptions;
 import com.pulumi.resources.Resource;
-import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -79,24 +79,27 @@ import java.util.stream.Stream;
 /// The application is a container image like those of the apps, see [FunctionsAppArgs#image()]. It is run as a custom
 /// handler, see [FunctionPackage]. The database is not the application's own: it is created by [SqlDatabase], and may
 /// be shared by several applications. Deploying an application with a database runs these steps, which need the Docker
-/// CLI, the Azure CLI and `curl` on the deploying machine, and the first one access to the database:
+/// CLI, the Azure CLI and `curl` on the deploying machine, but no access to the database:
 ///
-/// 1. [ProvisionDatabase] creates the database users of the application and of the migrate admin process, named after
-///    the application, and the application's role.
+/// 1. The Azure CLI deploys the package provisioning the database to a function app of its own, built from the image
+///    of [ProvisionDatabase], see [FunctionsAppArgs.Database#provisionImage()], and the deploying machine calls its
+///    function, which creates the database users of the application and of the migrate admin process, named after the
+///    application, and the application's role.
 /// 2. The Azure CLI deploys the package of the migrate admin process to a function app of its own, see
 ///    [FunctionPackage#buildMigration(java.nio.file.Path, List, java.nio.file.Path)], and the deploying machine calls
 ///    its function, which runs the migrate admin process and answers when it has exited.
 /// 3. The Azure CLI deploys the package to the function app.
 ///
 /// Each step runs again when its inputs change, for example the image for the last two steps. Deploying an application
-/// without a database runs the last step only, without access to a database.
+/// without a database runs the last step only.
 ///
-/// The database server allows Microsoft Entra authentication only. Its administrator is the principal the Azure CLI is
-/// logged in as when the database was created, see [SqlDatabaseArgs#administrator()], and the first step logs in with
-/// the access token of the principal deploying the application, which must be the same. The application and the
-/// migrate admin process log in as user-assigned managed identities of their own, which have users in the database.
-/// The migrate admin process may only create schemas and tables, so code from the image never runs with the rights of
-/// the administrator.
+/// The database server allows Microsoft Entra authentication only. Its administrator is a user-assigned managed
+/// identity of the database, see [SqlDatabase], which the function app provisioning the database has, and logs in as.
+/// The application and the migrate admin process log in as user-assigned managed identities of their own, which have
+/// users in the database. The migrate admin process may only create schemas and tables, and the function app
+/// provisioning the database runs nothing from the application's image, so code from the image never runs with the
+/// rights of the administrator. The deploying machine is the only one let through to the function apps of the first two
+/// steps, which require a function key as well.
 ///
 /// The secret environment variables of the application, see [FunctionsAppArgs.Environment#secrets()], are kept in a
 /// Key Vault of its own, and its app settings refer to them, see [SecretVault].
@@ -110,14 +113,21 @@ public class FunctionsApp extends ComponentResource {
 
   /// Storage Blob Data Owner, which the Functions host needs on its storage account
   private static final String STORAGE_BLOB_DATA_OWNER = "b7e6dc6d-f1e8-4753-8033-0f276bb0955b";
-  /// Gets an access token for Azure SQL for the principal the Azure CLI is logged in as
-  private static final String DATABASE_ACCESS_TOKEN = "DATABASE_ACCESS_TOKEN=$(az account get-access-token"
-      + " --resource https://database.windows.net/ --query accessToken --output tsv) && export DATABASE_ACCESS_TOKEN && ";
   /// Calls the function of the migrate admin process with a function key of its function app, prints what the process
-  /// wrote, and fails unless it exited with 0. The function key is there once the host has started, and the function
-  /// once the host has found it, which may take minutes after the package is deployed, so both are waited for. The
-  /// call is repeated while the function isn't there, but not once it answered: a migration which ran isn't run again.
-  static final String RUN_MIGRATION = """
+  /// wrote, and fails unless it exited with 0. See [#call(String, String)].
+  static final String RUN_MIGRATION = call(FunctionPackage.MIGRATE_ROUTE, "the migrate admin process");
+  /// Calls the function provisioning the database, as [#RUN_MIGRATION] calls that of the migrate admin process
+  static final String PROVISION = call(FunctionPackage.PROVISION_ROUTE, "the provisioning of the database");
+
+  /// A script calling the function at the route of the function app `$FUNCTION_APP`, at `$HOST`, with a function key,
+  /// which prints what the function answered, and fails unless the exit status it answered with is 0. The function key
+  /// is there once the host has started, and the function once the host has found it, which may take minutes after the
+  /// package is deployed, so both are waited for. The call is repeated while the function isn't there, but not once it
+  /// answered: a migration which ran isn't run again.
+  ///
+  /// @param what what the function app runs, in the messages of the script
+  private static String call(String route, String what) {
+    return """
       key=
       for i in $(seq 30); do
         key=$(az functionapp keys list --resource-group "$RESOURCE_GROUP" --name "$FUNCTION_APP" --query functionKeys.default --output tsv) && [ -n "$key" ] && break
@@ -125,7 +135,7 @@ public class FunctionsApp extends ComponentResource {
         sleep 10
       done
       if [ -z "$key" ]; then
-        echo "The function app $FUNCTION_APP of the migrate admin process has no function key" >&2
+        echo "The function app $FUNCTION_APP of %2$s has no function key" >&2
         exit 1
       fi
       headers=$(mktemp) && body=$(mktemp) || exit 1
@@ -133,31 +143,32 @@ public class FunctionsApp extends ComponentResource {
       status=
       for i in $(seq 30); do
         http=$(curl --ipv4 --silent --show-error --max-time 240 --request POST --header "x-functions-key: $key" \\
-          --dump-header "$headers" --output "$body" --write-out '%%{http_code}' "https://$HOST/%s")
+          --dump-header "$headers" --output "$body" --write-out '%%{http_code}' "https://$HOST/%1$s")
         result=$?
-        status=$(tr -d '\\r' < "$headers" | tr 'A-Z' 'a-z' | sed -n 's/^%s: *//p')
+        status=$(tr -d '\\r' < "$headers" | tr 'A-Z' 'a-z' | sed -n 's/^%3$s: *//p')
         [ -n "$status" ] && break
         case "$result:$http" in
           0:404|0:502|0:503|6:*|7:*|35:*|52:*|56:*) sleep 10 ;;
           28:*)
-            echo "The function app $FUNCTION_APP of the migrate admin process did not answer within 240 seconds" >&2
+            echo "The function app $FUNCTION_APP of %2$s did not answer within 240 seconds" >&2
             exit 1 ;;
           *)
             cat "$body"
-            echo "The function app $FUNCTION_APP of the migrate admin process answered $http" >&2
+            echo "The function app $FUNCTION_APP of %2$s answered $http" >&2
             exit 1 ;;
         esac
       done
       if [ -z "$status" ]; then
-        echo "The function of the migrate admin process wasn't there within 5 minutes" >&2
+        echo "The function of %2$s wasn't there within 5 minutes" >&2
         exit 1
       fi
       cat "$body"
       if [ "$status" != 0 ]; then
-        echo "The migrate admin process exited with $status" >&2
+        echo "$FUNCTION_APP: %2$s exited with $status" >&2
         exit 1
       fi
-      """.formatted(FunctionPackage.MIGRATE_ROUTE, FunctionPackage.EXIT_STATUS_HEADER.toLowerCase(Locale.ROOT));
+      """.formatted(route, what, FunctionPackage.EXIT_STATUS_HEADER.toLowerCase(Locale.ROOT));
+  }
 
   private final Output<String> url;
   private final Output<String> resourceGroupName;
@@ -189,13 +200,16 @@ public class FunctionsApp extends ComponentResource {
     Path workDirectory = args.workDirectory() != null ? args.workDirectory() : Path.of("target", "azure", name);
 
     FunctionPackage functionPackage;
-    // The package of the migrate admin process, for an application with a database
+    // The packages of the migrate admin process and of provisioning, for an application with a database
     FunctionPackage migratePackage = null;
+    FunctionPackage provisionPackage = null;
     if (DiagramModel.drawing) {
-      // The diagram shows the image by its name only, and doesn't need Docker or the image
+      // The diagram shows the images by their names only, and doesn't need Docker or the images
       functionPackage = new FunctionPackage(workDirectory.resolve("package.zip"), "0".repeat(64));
-      if (db != null)
+      if (db != null) {
         migratePackage = new FunctionPackage(workDirectory.resolve("migrate.zip"), "0".repeat(64));
+        provisionPackage = new FunctionPackage(workDirectory.resolve("provision.zip"), "0".repeat(64));
+      }
     } else {
       ContainerImage image = ContainerImage.inspect(args.image());
       Path imageDirectory = workDirectory.resolve(image.id().replace("sha256:", "").substring(0, 12));
@@ -207,12 +221,22 @@ public class FunctionsApp extends ComponentResource {
           args.functions().hostExtensions(),
           imageDirectory.resolve("package.zip")
       );
-      if (db != null)
+      if (db != null) {
         migratePackage = FunctionPackage.buildMigration(
             imageDirectory.resolve("rootfs"),
             image.command(db.migrateArgs()),
             imageDirectory.resolve("migrate.zip")
         );
+        ContainerImage provisionImage = ContainerImage.inspect(db.provisionImage());
+        Path provisionDirectory = workDirectory.resolve("provision")
+            .resolve(provisionImage.id().replace("sha256:", "").substring(0, 12));
+        provisionImage.export(provisionDirectory.resolve("rootfs"));
+        provisionPackage = FunctionPackage.buildProvisioning(
+            provisionDirectory.resolve("rootfs"),
+            provisionImage.command(),
+            provisionDirectory.resolve("provision.zip")
+        );
+      }
     }
 
     var group = new ResourceGroup(name, ResourceGroupArgs.Empty, child());
@@ -230,8 +254,11 @@ public class FunctionsApp extends ComponentResource {
     Map<String, Output<String>> appEnvironment = new LinkedHashMap<>();
     // Resources the deployment of the package waits for, besides the function app's access to its storage
     List<Resource> deployDependencies = new ArrayList<>();
-    // What the function app of the migrate admin process is created with, for an application with a database
-    Migration migration = null;
+    // What the function apps provisioning the database and running the migrate admin process are created with, for an
+    // application with a database, and the only address let through to them
+    AdminApp provisioning = null;
+    AdminApp migration = null;
+    String deployerIp = null;
     // The identity the application reads its secrets as, and logs in to the database as, if it has one. It is
     // user-assigned, rather than the function app's system-assigned identity, as its client id is needed to create its
     // database user, and its access to the secrets must be granted before the function app resolves them.
@@ -247,8 +274,8 @@ public class FunctionsApp extends ComponentResource {
       this.databaseServer = Optional.empty();
       this.databaseName = Optional.empty();
     } else {
-      // The diagram shows the rule, but not its address
-      String deployerIp = db.deployerIp() != null ? db.deployerIp() : DiagramModel.drawing ? "0.0.0.0" : publicIp();
+      // The diagram doesn't show the address
+      deployerIp = db.deployerIp() != null ? db.deployerIp() : DiagramModel.drawing ? "0.0.0.0" : publicIp();
       Output<String> databaseGroup = db.databaseId().applyValue(SqlDatabase::resourceGroup);
       Output<String> serverName = db.databaseId().applyValue(SqlDatabase::serverName);
       Output<String> databaseName = db.databaseId().applyValue(SqlDatabase::databaseName);
@@ -257,15 +284,6 @@ public class FunctionsApp extends ComponentResource {
               .serverName(serverName)
               .build())
           .applyValue(GetServerResult::fullyQualifiedDomainName);
-      // The server's rule letting through Azure services, or its private endpoint, is the database's, while each
-      // application lets the machine deploying it through, which may be another one for each
-      var allowDeployer = new FirewallRule(name + "-deployer", FirewallRuleArgs.builder()
-          .resourceGroupName(databaseGroup)
-          .serverName(serverName)
-          .startIpAddress(deployerIp)
-          .endIpAddress(deployerIp)
-          .build(), child());
-
       appEnvironment.put("DATABASE_HOST", serverHost);
       appEnvironment.put("DATABASE_NAME", databaseName);
       appEnvironment.put("DATABASE_SCHEMA", Output.of(db.schema()));
@@ -277,26 +295,38 @@ public class FunctionsApp extends ComponentResource {
           .resourceGroupName(group.name())
           .build(), child());
 
+      // The administrator of the server, which the database's resource group has, see SqlDatabase, also when the
+      // database is of another stack. Its client id is looked up once the database can be reached.
+      Output<String> administratorId = db.databaseId().applyValue(SqlDatabase::administratorId);
+      Output<String> administratorClientId = ManagedidentityFunctions.getUserAssignedIdentity(
+              GetUserAssignedIdentityArgs.builder()
+                  .resourceGroupName(databaseGroup)
+                  .resourceName(SqlDatabase.ADMINISTRATOR)
+                  .build())
+          .applyValue(GetUserAssignedIdentityResult::clientId);
+
       // The users are named after the application, as the database may be shared with other applications
-      var provision = new Command(name + "-provision-database", CommandArgs.builder()
-          .create(DATABASE_ACCESS_TOKEN + shell(List.of(javaExecutable(), "-cp", classPath(), ProvisionDatabase.class.getName())))
-          .environment(environment(Map.of(
-              "DATABASE_HOST", serverHost,
-              "DATABASE_NAME", databaseName,
-              "DATABASE_USER", Output.of(name),
-              "DATABASE_CLIENT_ID", identity.clientId(),
-              "DATABASE_ROLE", Output.of(db.role()),
-              "DATABASE_SCHEMA", Output.of(db.schema()),
-              "DATABASE_MIGRATION_USER", Output.of(name + "-migrate"),
-              "DATABASE_MIGRATION_CLIENT_ID", migrateIdentity.clientId()
-          )))
-          .build(), child(allowDeployer));
+      Map<String, Output<String>> provisionEnvironment = new LinkedHashMap<>();
+      provisionEnvironment.put("DATABASE_HOST", serverHost);
+      provisionEnvironment.put("DATABASE_NAME", databaseName);
+      provisionEnvironment.put("DATABASE_USER", Output.of(name));
+      provisionEnvironment.put("DATABASE_CLIENT_ID", identity.clientId());
+      provisionEnvironment.put("DATABASE_ROLE", Output.of(db.role()));
+      provisionEnvironment.put("DATABASE_SCHEMA", Output.of(db.schema()));
+      provisionEnvironment.put("DATABASE_MIGRATION_USER", Output.of(name + "-migrate"));
+      provisionEnvironment.put("DATABASE_MIGRATION_CLIENT_ID", migrateIdentity.clientId());
+      provisionEnvironment.put("DATABASE_ADMINISTRATOR_CLIENT_ID", administratorClientId);
+      provisioning = new AdminApp(name + "-provision", storageName(name, "prv"), "the provisioning of the database",
+          FunctionsRuntimeArgs.builder().name(RuntimeName.Custom).version("1.0").build(), provisionPackage,
+          administratorId, provisionEnvironment, PROVISION);
 
       Map<String, Output<String>> migrateEnvironment = new LinkedHashMap<>(appEnvironment);
       migrateEnvironment.put("DATABASE_AUTHENTICATION", Output.of("ActiveDirectoryManagedIdentity"));
       migrateEnvironment.put("DATABASE_USER", migrateIdentity.clientId());
       migrateEnvironment.put("DATABASE_ROLE", Output.of(db.role()));
-      migration = new Migration(migratePackage, migrateIdentity, migrateEnvironment, deployerIp, provision);
+      migration = new AdminApp(name + "-migrate", storageName(name, "mig"), "the migrate admin process",
+          FunctionsRuntimeArgs.builder().name(RuntimeName.Python).version("3.12").build(), migratePackage,
+          migrateIdentity.id(), migrateEnvironment, RUN_MIGRATION);
       this.databaseServer = Optional.of(serverHost);
       this.databaseName = Optional.of(databaseName);
     }
@@ -321,8 +351,12 @@ public class FunctionsApp extends ComponentResource {
         .build(), child());
     if (args.alerts().frequency() > 0)
       EventAlert.createAll(name, group.name(), insights.id(), args.alerts().emails(), args.alerts().frequency(), child());
-    if (migration != null)
-      deployDependencies.add(migrate(name, group.name(), insights, migration, args.virtualNetworkId()));
+    if (db != null) {
+      // The migrate admin process runs once the users it logs in as are there
+      Command provision = adminApp(group.name(), insights, provisioning, deployerIp, args.virtualNetworkId());
+      deployDependencies.add(adminApp(group.name(), insights, migration, deployerIp, args.virtualNetworkId(),
+          provision));
+    }
     var plan = new AppServicePlan(name, AppServicePlanArgs.builder()
         .resourceGroupName(group.name())
         .kind("functionapp")
@@ -406,9 +440,11 @@ public class FunctionsApp extends ComponentResource {
     Output<Optional<String>> virtualNetworkId = args.virtualNetworkId() == null
         ? Output.of(Optional.empty())
         : args.virtualNetworkId().applyValue(Optional::of);
+    Optional<String> provisionImage = Optional.ofNullable(db).map(FunctionsAppArgs.Database::provisionImage);
     this.diagram = Output.tuple(group.name(), vault.name(), appHostName, environment(appEnvironment), databaseId,
             virtualNetworkId)
-        .applyValue(t -> new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4, t.t5, t.t6));
+        .applyValue(t -> new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4, t.t5, provisionImage,
+            t.t6));
     Map<String, Output<?>> outputs = new LinkedHashMap<>();
     outputs.put("url", url);
     outputs.put("resourceGroupName", resourceGroupName);
@@ -457,35 +493,43 @@ public class FunctionsApp extends ComponentResource {
     return diagram;
   }
 
-  /// What the function app of the migrate admin process is created with
+  /// What a function app run by the deployment with the rights of a managed identity, rather than serving the
+  /// application, is created with: that provisioning the database, or that running the migrate admin process
   ///
-  /// @param functionPackage the package running the migrate admin process
-  /// @param identity the identity the migrate admin process logs in to the database as
-  /// @param environment the environment of the migrate admin process
-  /// @param deployerIp the public IP address of the deploying machine, the only one let through to the function app
-  /// @param provision the provisioning of the database, which the migrate admin process runs after
-  private record Migration(
+  /// @param name the name of the function app, which its resources are named after
+  /// @param storageName the name of its storage account, see [#storageName(String, String)]
+  /// @param what what it runs, as the descriptions of its resources and the messages of the call say
+  /// @param runtime the runtime of its package
+  /// @param functionPackage its package
+  /// @param identityId the resource id of the user-assigned identity it has, besides its system-assigned one
+  /// @param environment its app settings, besides those of the Functions host
+  /// @param call the script calling its function, see [#call(String, String)]
+  private record AdminApp(
+      String name,
+      String storageName,
+      String what,
+      FunctionsRuntimeArgs runtime,
       FunctionPackage functionPackage,
-      UserAssignedIdentity identity,
+      Output<String> identityId,
       Map<String, Output<String>> environment,
-      String deployerIp,
-      Resource provision
+      String call
   ) {}
 
-  /// Creates the function app of the migrate admin process, on a Flex Consumption plan of its own with the Python
-  /// runtime, deploys its package, and runs it. Its function app has the identity of the migrate admin process, not
-  /// that of the application, and lets only the deploying machine through.
+  /// Creates the function app, on a Flex Consumption plan of its own, deploys its package, and calls its function. Its
+  /// function app has its own identity, not that of the application, and lets only the deploying machine through.
   ///
-  /// @return the run of the migrate admin process, which the deployment of the application waits for
-  private Command migrate(String name, Output<String> group, Component insights, Migration migration,
-      Output<String> virtualNetworkId) {
-    String migrateName = name + "-migrate";
-    var storage = storageAccount(storageName(name, "mig"), group);
-    var packages = new BlobContainer(migrateName + "-packages", BlobContainerArgs.builder()
+  /// @param deployerIp the public IP address of the deploying machine, the only one let through to the function app
+  /// @param after what calling the function waits for
+  /// @return the call of its function, which runs again with a new package, and when its environment changes
+  private Command adminApp(Output<String> group, Component insights, AdminApp adminApp, String deployerIp,
+      Output<String> virtualNetworkId, Resource... after) {
+    String appName = adminApp.name();
+    var storage = storageAccount(adminApp.storageName(), group);
+    var packages = new BlobContainer(appName + "-packages", BlobContainerArgs.builder()
         .resourceGroupName(group)
         .accountName(storage.name())
         .build(), child());
-    var plan = new AppServicePlan(migrateName, AppServicePlanArgs.builder()
+    var plan = new AppServicePlan(appName, AppServicePlanArgs.builder()
         .resourceGroupName(group)
         .kind("functionapp")
         .reserved(true)
@@ -494,7 +538,7 @@ public class FunctionsApp extends ComponentResource {
     List<Output<NameValuePairArgs>> settings = new ArrayList<>();
     settings.add(setting("AzureWebJobsStorage__accountName", storage.name()));
     settings.add(setting("APPLICATIONINSIGHTS_CONNECTION_STRING", insights.connectionString()));
-    migration.environment().forEach((key, value) -> settings.add(setting(key, value)));
+    adminApp.environment().forEach((key, value) -> settings.add(setting(key, value)));
     var appArgs = WebAppArgs.builder()
         .resourceGroupName(group)
         .kind("functionapp,linux")
@@ -503,14 +547,14 @@ public class FunctionsApp extends ComponentResource {
         // The system-assigned identity accesses the storage account, and the user-assigned one the database
         .identity(ManagedServiceIdentityArgs.builder()
             .type(ManagedServiceIdentityType.SystemAssigned_UserAssigned)
-            .userAssignedIdentities(migration.identity().id().applyValue(List::of))
+            .userAssignedIdentities(adminApp.identityId().applyValue(List::of))
             .build())
         .siteConfig(Output.all(settings).applyValue(s -> SiteConfigArgs.builder()
             .appSettings(s)
             .minTlsVersion("1.2")
             .ipSecurityRestrictions(IpSecurityRestrictionArgs.builder()
                 .name("deployer")
-                .ipAddress(migration.deployerIp() + "/32")
+                .ipAddress(deployerIp + "/32")
                 .action("Allow")
                 .priority(100)
                 .build())
@@ -527,8 +571,8 @@ public class FunctionsApp extends ComponentResource {
                         .build())
                     .build())
                 .build())
-            .runtime(FunctionsRuntimeArgs.builder().name(RuntimeName.Python).version("3.12").build())
-            // One migration at a time, on the smallest instance
+            .runtime(adminApp.runtime())
+            // One call at a time, on the smallest instance
             .scaleAndConcurrency(FunctionsScaleAndConcurrencyArgs.builder()
                 .instanceMemoryMB(512)
                 .maximumInstanceCount(1)
@@ -536,23 +580,24 @@ public class FunctionsApp extends ComponentResource {
             .build());
     if (virtualNetworkId != null)
       appArgs.virtualNetworkSubnetId(virtualNetworkId.applyValue(VirtualNetwork::functionsSubnetId));
-    var app = new WebApp(migrateName, appArgs.build(), child());
-    var storageAccess = storageAccess(migrateName + "-storage", storage, app);
-    var deploy = new Command(migrateName + "-deploy-package", CommandArgs.builder()
+    var app = new WebApp(appName, appArgs.build(), child());
+    var storageAccess = storageAccess(appName + "-storage", storage, app);
+    var deploy = new Command(appName + "-deploy-package", CommandArgs.builder()
         .create(shell(List.of("az", "functionapp", "deployment", "source", "config-zip", "--resource-group",
             "$RESOURCE_GROUP", "--name", "$FUNCTION_APP", "--src",
-            migration.functionPackage().file().toAbsolutePath().toString())))
+            adminApp.functionPackage().file().toAbsolutePath().toString())))
         .environment(environment(Map.of("RESOURCE_GROUP", group, "FUNCTION_APP", app.name())))
-        .triggers(migration.functionPackage().sha256())
+        .triggers(adminApp.functionPackage().sha256())
         .build(), child(storageAccess));
-    // Runs again with a new package, as with a new image, and when the environment of the migrate admin process changes
-    return new Command(migrateName, CommandArgs.builder()
-        .create(RUN_MIGRATION)
+    List<Resource> dependencies = new ArrayList<>(List.of(after));
+    dependencies.addFirst(deploy);
+    return new Command(appName, CommandArgs.builder()
+        .create(adminApp.call())
         .environment(environment(Map.of("RESOURCE_GROUP", group, "FUNCTION_APP", app.name(),
             "HOST", app.defaultHostName())))
-        .triggers(Output.tuple(app.id(), environment(migration.environment())).applyValue(t ->
-            List.<Object>of(migration.functionPackage().sha256(), t.t1, t.t2)))
-        .build(), child(deploy, migration.provision()));
+        .triggers(Output.tuple(app.id(), environment(adminApp.environment())).applyValue(t ->
+            List.<Object>of(adminApp.functionPackage().sha256(), t.t1, t.t2)))
+        .build(), child(dependencies.toArray(Resource[]::new)));
   }
 
   /// A storage account for the Functions host and the deployment package of a function app, which the function app
@@ -632,16 +677,6 @@ public class FunctionsApp extends ComponentResource {
       Thread.currentThread().interrupt();
       throw new IllegalStateException(e);
     }
-  }
-
-  private static String javaExecutable() {
-    return Path.of(System.getProperty("java.home"), "bin", "java").toString();
-  }
-
-  private static String classPath() {
-    return Stream.of(System.getProperty("java.class.path").split(File.pathSeparator))
-        .map(p -> Path.of(p).toAbsolutePath().toString())
-        .collect(joining(File.pathSeparator));
   }
 
 }

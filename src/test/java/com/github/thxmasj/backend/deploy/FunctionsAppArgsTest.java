@@ -34,7 +34,7 @@ public class FunctionsAppArgsTest {
     assertThat(args.environment().outputs()).isEmpty();
     assertThat(args.environment().urlVariables()).isEmpty();
     assertThat(args.database()).isEqualTo(new FunctionsAppArgs.Database(
-        "demo", "Demo", DATABASE_ID, List.of("migrate"), null));
+        "demo", "Demo", DATABASE_ID, List.of("migrate"), null, FunctionsAppArgs.Database.PROVISION_IMAGE));
     assertThat(args.scale()).isEqualTo(new FunctionsAppArgs.Scale(512, 10));
     assertThat(args.alerts()).isEqualTo(new FunctionsAppArgs.Alerts(List.of(), 15));
     assertThat(args.functions().definitions()).isEmpty();
@@ -60,6 +60,16 @@ public class FunctionsAppArgsTest {
     assertThat(args.database().role()).isEqualTo("Shop");
     assertThat(args.database().deployerIp()).isEqualTo("192.0.2.1");
     assertThat(args.database().migrateArgs()).containsExactly("migrate");
+    assertThat(args.database().provisionImage()).isEqualTo(FunctionsAppArgs.Database.PROVISION_IMAGE);
+  }
+
+  @Test
+  void theProvisionImageIsTheOnePublishedWithThisVersionUnlessGiven() {
+    // The build writes the one last published from main, which a release replaces with its own
+    assertThat(FunctionsAppArgs.Database.PROVISION_IMAGE).startsWith("ghcr.io/the-backend-project/deploy-azure-provision");
+    assertThat(database("shop").provisionImage("deploy-azure-provision").build().provisionImage())
+        .isEqualTo("deploy-azure-provision");
+    assertThatThrownBy(() -> database("shop").provisionImage(null).build()).isInstanceOf(NullPointerException.class);
   }
 
   @Test

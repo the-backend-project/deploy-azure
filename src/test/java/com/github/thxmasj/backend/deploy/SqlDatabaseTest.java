@@ -13,7 +13,7 @@ public class SqlDatabaseTest {
   @Test
   void theDefaultsAreThoseOfTheStackConfiguration() {
     assertThat(sqlDatabaseArgs().build())
-        .isEqualTo(new SqlDatabaseArgs("Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 0, false, AUTO_PAUSE, 0, null, null));
+        .isEqualTo(new SqlDatabaseArgs("Norwegian_100_CS_AS_SC_UTF8", 0.5, 1, 0, false, AUTO_PAUSE, 0, null));
   }
 
   @Test
@@ -49,6 +49,8 @@ public class SqlDatabaseTest {
     assertThat(SqlDatabase.resourceGroup(id)).isEqualTo("shared-db1234");
     assertThat(SqlDatabase.serverName(id)).isEqualTo("shared-dbabcd");
     assertThat(SqlDatabase.databaseName(id)).isEqualTo("shared-dbefgh");
+    assertThat(SqlDatabase.administratorId(id)).isEqualTo(
+        "/subscriptions/0000/resourceGroups/shared-db1234/providers/Microsoft.ManagedIdentity/userAssignedIdentities/sql-administrator");
     assertThatThrownBy(() -> SqlDatabase.serverName(
         "/subscriptions/0000/resourceGroups/shared-db1234/providers/Microsoft.Sql/servers/shared-dbabcd"))
         .isInstanceOf(IllegalArgumentException.class);
