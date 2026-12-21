@@ -1,8 +1,9 @@
 #!/bin/sh
 # Sets up what a GitHub Actions workflow needs to deploy a Pulumi program with deploy-azure, without passwords. Run it
 # once for each repository and environment, logged in with `az login` to the subscription as an Owner, and with `gh`
-# logged in as an admin of the repository. Running it again adds only what is missing. See "Deploying from GitHub
-# Actions" in the README.
+# logged in as an admin of the repository. Running it again adds only what is missing, and replaces the subject of the
+# federated credential if the repository's subject claims have changed. See "Deploying from GitHub Actions" in the
+# README.
 #
 #   bin/bootstrap-github.sh <owner>/<repository> [environment] [region]
 #
@@ -14,7 +15,8 @@
 #
 # and an app registration in Microsoft Entra ID, with a service principal which:
 #
-# - the workflows of the environment log in as with OpenID Connect, through a federated credential,
+# - the workflows of the environment log in as with OpenID Connect, through a federated credential whose subject
+#   begins as GitHub says the repository's tokens do, which immutable subject claims change,
 # - may create resources (Contributor) and role assignments (Role Based Access Control Administrator) in the
 #   subscription, as the deployment does, and read and write the state and use the key.
 #
@@ -26,6 +28,16 @@ set -e
 repository=$1
 environment=${2:-azure}
 region=${3:-swedencentral}
+
+# GitHub says how the subject of the repository's OIDC tokens begins: repo:<owner>/<repository>, or, with immutable
+# subject claims, with the IDs of the owner and the repository as well. A custom template has claims of its own.
+oidc="repos/$repository/actions/oidc/customization/sub"
+[ "$(gh api "$oidc" --jq '.use_default != false')" = true ] || {
+  echo "$repository has a custom template for the subject of its OIDC tokens, which this script doesn't support" >&2
+  exit 1
+}
+prefix=$(gh api "$oidc" --jq '.sub_claim_prefix // ""')
+subject="${prefix:-repo:$repository}:environment:$environment"
 
 subscription=$(az account show --query id --output tsv)
 tenant=$(az account show --query tenantId --output tsv)
@@ -95,15 +107,24 @@ clientId=$(az ad app list --display-name "$app" --query '[0].appId' --output tsv
 [ -n "$clientId" ] || clientId=$(az ad app create --display-name "$app" --query appId --output tsv)
 principal=$(az ad sp show --id "$clientId" --query id --output tsv 2>/dev/null) \
   || principal=$(az ad sp create --id "$clientId" --query id --output tsv)
-subject="repo:$repository:environment:$environment"
-if [ -z "$(az ad app federated-credential list --id "$clientId" --query "[?subject=='$subject'].name" --output tsv)" ]; then
-  az ad app federated-credential create --id "$clientId" --output none --parameters "{
-    \"name\": \"github-$environment\",
+# One credential per environment: a rerun replaces a credential with another subject, as one made before the repository
+# had immutable subject claims
+credential="github-$environment"
+existing=$(az ad app federated-credential list --id "$clientId" --query "[?name=='$credential'].subject" --output tsv)
+if [ "$existing" != "$subject" ]; then
+  parameters="{
+    \"name\": \"$credential\",
     \"issuer\": \"https://token.actions.githubusercontent.com\",
     \"subject\": \"$subject\",
     \"audiences\": [\"api://AzureADTokenExchange\"]
   }"
-  echo "Federated credential for $subject"
+  if [ -z "$existing" ]; then
+    az ad app federated-credential create --id "$clientId" --output none --parameters "$parameters"
+  else
+    az ad app federated-credential update --id "$clientId" --federated-credential-id "$credential" --output none \
+      --parameters "$parameters"
+  fi
+  echo "Federated credential $credential for $subject"
 fi
 assign Contributor "$principal" ServicePrincipal "/subscriptions/$subscription"
 assign "Role Based Access Control Administrator" "$principal" ServicePrincipal "/subscriptions/$subscription"
