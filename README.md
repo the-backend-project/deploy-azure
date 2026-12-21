@@ -503,8 +503,12 @@ yet, and creates, in a resource group `deploy-<repository>-<environment>`:
   reads with the login of the Azure CLI,
 - a Key Vault with an RSA key `pulumi`, Pulumi's [secrets provider](https://www.pulumi.com/docs/iac/concepts/secrets/#available-encryption-providers),
 
-and, in Microsoft Entra ID, an app registration with a service principal and a federated credential for the
-environment of the repository, `repo:<owner>/<repository>:environment:<environment>`. The service principal has
+and, in Microsoft Entra ID, an app registration with a service principal and a federated credential
+`github-<environment>` for the environment of the repository. Its subject follows the repository's setting for the
+subject claims of its OIDC tokens, which GitHub gives at `repos/<owner>/<repository>/actions/oidc/customization/sub`:
+`repo:<owner>/<repository>:environment:<environment>`, or, with immutable subject claims, with the IDs of the owner and
+the repository as well, as in `repo:the-backend-project@181449229/ncpeh-demo@1496889303:environment:azure`. The script
+refuses a repository with a custom template for the claims. The service principal has
 Contributor and Role Based Access Control Administrator on the subscription, as the deployment creates resource groups
 and role assignments, Storage Blob Data Contributor on the state, and Key Vault Crypto User on the key. The one who runs
 the script gets Storage Blob Data Contributor and Key Vault Crypto Officer, to use the same state and key from their
@@ -519,7 +523,8 @@ set, and sets its variables:
 | `PULUMI_BACKEND_URL` | `azblob://pulumi-state?storage_account=<account>` |
 | `PULUMI_SECRETS_PROVIDER` | `azurekeyvault://<vault>.vault.azure.net/keys/pulumi` |
 
-Running it again adds only what is missing. The service principal deploying a stack becomes the Entra administrator of
+Running it again adds only what is missing, and replaces the subject of the federated credential if the repository's
+setting has changed since. The service principal deploying a stack becomes the Entra administrator of
 its database servers, see [The server administrator](#the-server-administrator): deploy a stack either from the workflow
 or from a machine, not both, or the administrator changes with each.
 
