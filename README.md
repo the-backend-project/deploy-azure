@@ -383,7 +383,8 @@ server's public endpoint is disabled (`publicNetworkAccess: Disabled`), with no 
 from the network only: from the stack's function apps. Nothing outside Azure reaches the database, not even the
 deploying machine, which calls the function app provisioning it instead (see [Who runs what](#who-runs-what)). The
 applications don't notice: `DATABASE_HOST` is the same host name, which resolves to the private endpoint in the
-network.
+network. Azure doesn't let an endpoint change the server it connects to, so a server that is replaced takes a new
+endpoint.
 
 Other stacks join the network by setting `virtualNetworkId` to its output, as with a shared database:
 
@@ -1025,6 +1026,11 @@ az monitor app-insights query \
   server with a SQL administrator and password. Deploying such a stack again switches the server to Entra
   authentication only, which may make Pulumi replace the server, and with it the database. This has not been tried.
   Run `pulumi preview` first, and look for replacements of the server and the database.
+- **Stacks deployed with 0.8 lose their database.** Since 0.9.0 the server's administrator is its own managed identity,
+  not the principal deploying, and the provider replaces a server whose administrator changes, so the first deployment
+  with 0.9 makes a new server, with a new, empty database, and deletes the old one. 0.9.0 couldn't move the private
+  endpoint to the new server, and stopped with the old server pending deletion: deploy with 0.9.1 or later. Back up
+  the data first, if it is to be kept.
 
 ## Building and testing
 

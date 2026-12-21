@@ -43,6 +43,11 @@ public class SqlDatabaseTest {
   }
 
   @Test
+  void thePrivateEndpointIsReplacedWithTheServerItConnectsTo() {
+    assertThat(SqlDatabase.endpointOptions(null).getReplaceOnChanges()).containsExactly("privateLinkServiceConnections");
+  }
+
+  @Test
   void theServerAndDatabaseAreFoundFromTheResourceIdOfTheDatabase() {
     String id = "/subscriptions/0000/resourceGroups/shared-db1234/providers/Microsoft.Sql/servers/shared-dbabcd/databases/shared-dbefgh";
 

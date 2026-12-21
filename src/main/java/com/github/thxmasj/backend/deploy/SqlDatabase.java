@@ -133,7 +133,7 @@ public final class SqlDatabase extends ComponentResource {
               .privateLinkServiceId(id)
               .groupIds("sqlServer")
               .build())))
-          .build(), child);
+          .build(), endpointOptions(this));
       // Registers the address of the endpoint in the network's private DNS zone, under the server's name
       access = new PrivateDnsZoneGroup(name, PrivateDnsZoneGroupArgs.builder()
           .resourceGroupName(group.name())
@@ -166,6 +166,15 @@ public final class SqlDatabase extends ComponentResource {
   }
 
   /// The resource id of the identity that is the administrator of the server of the database, see [#ADMINISTRATOR]
+  /// The options of the private endpoint, a child of the component. Azure doesn't let an endpoint change its connection,
+  /// so it is replaced whenever the server it connects to is, as when its administrator changes.
+  static CustomResourceOptions endpointOptions(SqlDatabase parent) {
+    return CustomResourceOptions.builder()
+        .parent(parent)
+        .replaceOnChanges("privateLinkServiceConnections")
+        .build();
+  }
+
   static String administratorId(String databaseId) {
     return parse(databaseId).group(1) + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" + ADMINISTRATOR;
   }
