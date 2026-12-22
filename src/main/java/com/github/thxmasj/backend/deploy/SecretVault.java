@@ -25,15 +25,17 @@ import java.util.regex.Pattern;
 
 /// A Key Vault holding the secret environment variables of an application, see
 /// [FunctionsAppArgs.Environment#secrets()], which its function app reads as
-/// [Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references) with a
-/// user-assigned managed identity. The secrets are thus kept in the vault, and the app settings only point to them.
+/// [Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references), and its
+/// container app as [secrets](https://learn.microsoft.com/azure/container-apps/manage-secrets) in Key Vault, with a
+/// user-assigned managed identity. The secrets are thus kept in the vault, and the app settings, or the secrets of the
+/// container app, only point to them.
 ///
 /// The vault authorizes with Azure RBAC: the identity may read the secrets, and the deploying principal writes them
 /// through Azure Resource Manager, which its rights on the resource group allow. Deleted vaults and secrets are kept
 /// for 7 days, the least Azure allows, and may be purged, as purge protection is off.
 ///
 /// Each reference names a version of its secret, so that a new value changes the app setting, which restarts the app
-/// with it, rather than being picked up within a day.
+/// with it, or the secret of the container app, which makes a new revision, rather than being picked up within a day.
 final class SecretVault {
 
   /// Key Vault Secrets User, which may read the secrets
@@ -43,7 +45,7 @@ final class SecretVault {
 
   private final Vault vault;
   private final RoleAssignment access;
-  private final Output<Map<String, String>> references;
+  private final Output<Map<String, String>> secretUris;
 
   /// @param name          the name of the application, which the resources are named after
   /// @param resourceGroup the name of the resource group of the application
@@ -73,7 +75,7 @@ final class SecretVault {
         .principalType(PrincipalType.ServicePrincipal)
         .build(), CustomResourceOptions.builder().parent(parent).build());
     // The names of the secrets are only known once the map is, so the secrets are created when it is
-    this.references = secrets.apply(environment -> {
+    this.secretUris = secrets.apply(environment -> {
       Map<String, String> variables = new HashMap<>();
       List<Output<Map.Entry<String, String>>> references = environment.entrySet().stream().map(variable -> {
         String secretName = secretName(variable.getKey());
@@ -87,7 +89,7 @@ final class SecretVault {
             .secretName(secretName)
             .properties(SecretPropertiesArgs.builder().value(Output.ofSecret(variable.getValue())).build())
             .build(), CustomResourceOptions.builder().parent(parent).build());
-        return secret.properties().applyValue(p -> Map.entry(variable.getKey(), reference(p.secretUriWithVersion())));
+        return secret.properties().applyValue(p -> Map.entry(variable.getKey(), p.secretUriWithVersion()));
       }).toList();
       return Output.all(references).applyValue(entries -> {
         Map<String, String> map = new LinkedHashMap<>();
@@ -99,10 +101,20 @@ final class SecretVault {
 
   /// The values of the app settings of the secret environment variables, by name, each a reference to its secret
   Output<Map<String, String>> references() {
-    return references;
+    return secretUris.applyValue(uris -> {
+      Map<String, String> references = new LinkedHashMap<>();
+      uris.forEach((variable, uri) -> references.put(variable, reference(uri)));
+      return references;
+    });
   }
 
-  /// The identity's access to the secrets, which the function app must have before it resolves the references
+  /// The URIs of the secrets of the secret environment variables, by name, each with the version of its secret
+  Output<Map<String, String>> secretUris() {
+    return secretUris;
+  }
+
+  /// The identity's access to the secrets, which the function app, or the container app, must have before it resolves
+  /// them
   RoleAssignment access() {
     return access;
   }

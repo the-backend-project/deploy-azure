@@ -1,10 +1,12 @@
 package com.github.thxmasj.backend.deploy;
 
+import static com.github.thxmasj.backend.deploy.ContainerAppArgs.containerAppArgs;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Environment.environment;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.functionsAppArgs;
 import static com.github.thxmasj.backend.deploy.SqlDatabaseArgs.sqlDatabaseArgs;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.pulumi.Context;
 import com.pulumi.core.Output;
@@ -308,6 +310,86 @@ public class DeploymentDiagramTest {
                 }
             """)
         .doesNotContain("..>");
+  }
+
+  /// An application on Functions which calls one on Container Apps
+  private static void containerProgram(Context ctx) {
+    var engine = new ContainerApp("engine", containerAppArgs("ghcr.io/example/engine@sha256:0123").build(),
+        ComponentResourceOptions.Empty);
+    new FunctionsApp("api", functionsAppArgs("api")
+        .environment(environment().outputs(Map.of("ENGINE_URL", engine.url())))
+        .build(), ComponentResourceOptions.Empty);
+  }
+
+  @Test
+  void aContainerAppIsDrawnWithTheImageItRuns() {
+    String plantUml = DeploymentDiagram.of(DeploymentDiagramTest::containerProgram)
+        .configuration("shop", "dev", Map.of())
+        .plantUml();
+
+    assertThat(plantUml).contains("""
+          together {
+            node "<img:azure/Container-Apps-Environments.svg{scale=2}>\\n**engine**\\n----\\n<<artifact>> engine" <<container app>> as engine
+            node "<img:azure/Key-Vaults.svg{scale=1.5}>\\n**engine**" <<Key Vault>> as engine_vault
+          }
+        """);
+    assertThat(plantUml.lines().filter(l -> l.contains("->")).toList()).containsExactly(
+        "engine -right-> engine_vault",
+        "api -right-> api_vault",
+        "api --> engine : HTTPS"
+    );
+    assertThat(legend(plantUml))
+        .contains("HTTPS paths reach the URL of a function app or container app.")
+        .contains("The function apps or container app of an application and its Key Vault are in a resource group")
+        .contains("The artifact of a container app is the image of its name, which it runs as it is");
+  }
+
+  @Test
+  void theContainerAppIsDrawnWithTheIcons(@TempDir Path directory) throws Exception {
+    Path svg = directory.resolve("deployment.svg");
+
+    DeploymentDiagram.of(DeploymentDiagramTest::containerProgram).configuration("shop", "dev", Map.of()).draw(svg);
+
+    assertThat(Files.readString(svg)).contains("engine", "container app").doesNotContain("Cannot");
+  }
+
+  @Test
+  void mainDeploysToContainerApps() {
+    String plantUml = DeploymentDiagram.of(Main::stack)
+        .configuration("tits-azure-functions", "engine", Map.of(
+            "tits-azure-functions:image", "ghcr.io/example/engine@sha256:0123",
+            "tits-azure-functions:hosting", "containerApps",
+            "tits-azure-functions:cpu", "2",
+            "tits-azure-functions:eventHubs", "[\"analyses\"]"))
+        .plantUml();
+
+    assertThat(plantUml)
+        .contains("<<artifact>> engine\" <<container app>> as engine\n")
+        .doesNotContain("<<function app>>");
+    assertThat(plantUml.lines().filter(l -> l.contains("->")).toList()).containsExactly(
+        "engine -right-> engine_vault",
+        "engine --> engine_events : Kafka"
+    );
+    assertThat(legend(plantUml)).contains("The container app of an application and its Key Vault")
+        .doesNotContain("function app");
+  }
+
+  @Test
+  void mainDeploysNoDatabaseOrVirtualNetworkToContainerApps() {
+    assertThatThrownBy(() -> DeploymentDiagram.of(Main::stack)
+        .configuration("tits-azure-functions", "engine", Map.of(
+            "tits-azure-functions:image", "engine",
+            "tits-azure-functions:hosting", "containerApps",
+            "tits-azure-functions:database", "true",
+            "tits-azure-functions:virtualNetwork", "true"))
+        .plantUml())
+        .hasStackTraceContaining("leave out database, virtualNetwork, or set hosting to functions");
+    assertThatThrownBy(() -> DeploymentDiagram.of(Main::stack)
+        .configuration("tits-azure-functions", "engine", Map.of(
+            "tits-azure-functions:image", "engine",
+            "tits-azure-functions:hosting", "kubernetes"))
+        .plantUml())
+        .hasStackTraceContaining("hosting must be functions or containerApps, not kubernetes");
   }
 
   /// The legend of the diagram, in one line
