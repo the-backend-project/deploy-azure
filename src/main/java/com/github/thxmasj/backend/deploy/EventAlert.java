@@ -51,8 +51,14 @@ public enum EventAlert {
     /// The traces of Application Insights, which the Functions host writes what a function app writes to stdout to
     TRACES("traces"),
     /// The console logs of Container Apps in a Log Analytics workspace, which an environment logging to the workspace
-    /// writes what its container apps write to stdout to, a line in each row
-    CONTAINER_APPS("ContainerAppConsoleLogs_CL\n| project timestamp = TimeGenerated, message = Log_s");
+    /// writes what its container apps write to stdout to, a line in each row. The table is a custom log, which the
+    /// environment creates when it first sends logs to the workspace, but Azure Monitor resolves the query of an alert
+    /// rule when the rule is created, which in a new workspace is before that. So the query reads the table through a
+    /// fuzzy union with an empty table of the columns it uses: the union resolves without the table, and reads it once
+    /// it exists.
+    CONTAINER_APPS("""
+        union isfuzzy=true (datatable(TimeGenerated: datetime, Log_s: string)[]), ContainerAppConsoleLogs_CL
+        | project timestamp = TimeGenerated, message = Log_s""");
 
     private final String source;
 
