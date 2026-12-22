@@ -125,7 +125,7 @@ public class EventAlertTest {
   @Test
   void theQueryOfContainerAppsReadsTheLineAndItsTimeFromTheConsoleLogs() {
     assertThat(EventAlert.Warning.query(EventAlert.Logs.CONTAINER_APPS)).startsWith("""
-        ContainerAppConsoleLogs_CL
+        union isfuzzy=true (datatable(TimeGenerated: datetime, Log_s: string)[]), ContainerAppConsoleLogs_CL
         | project timestamp = TimeGenerated, message = Log_s
         | where message startswith""");
     assertThat(EventAlert.Warning.query()).isEqualTo(EventAlert.Warning.query(EventAlert.Logs.TRACES)).startsWith("""

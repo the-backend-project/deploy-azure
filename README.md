@@ -457,7 +457,10 @@ The stack then creates, in the resource group of the application:
   refer to the secrets of the vault, which it reads with the identity (see [Secrets](#secrets)), and the application
   gets the tokens of the identity as on Azure Functions (see [Tokens in the application](#tokens-in-the-application)).
 - **The alert rules** on [the lines for monitoring](#the-lines-for-monitoring), on the console logs of the workspace,
-  `ContainerAppConsoleLogs_CL`, rather than the traces of Application Insights.
+  `ContainerAppConsoleLogs_CL`, rather than the traces of Application Insights. The environment creates that table when
+  it first sends logs to the workspace, after the rules are created, and Azure Monitor rejects a rule whose query names
+  a table it can't find. So the rules read the table through `union isfuzzy=true` with an empty table of the columns
+  they use, which resolves without it.
 
 The image is given as for Azure Functions, but must be in a registry which the container app pulls it from without
 credentials, such as a public package of ghcr.io: an image which is only in the local Docker engine won't do, and
@@ -1128,6 +1131,8 @@ az monitor app-insights query \
   created as Azure's documentation describes them, and checked by the tests under Pulumi's mocks, but not yet deployed.
   Check after deploying an application to Container Apps that it answers at its URL, that its secrets resolve, that it
   gets tokens of its identity, and that its lines for monitoring reach `ContainerAppConsoleLogs_CL` and raise alerts.
+  A first deployment into a new workspace failed because the rules' query named that table before it existed; the
+  query now resolves without it, which is still to be seen in Azure, as is that the rules fire once it has rows.
 - **Container Apps takes no database, Kafka triggers or virtual network, and pulls public images only.** See
   [Container Apps](#container-apps).
 - **A request to a container app ends after 240 seconds**, as one to a function app does after 230 seconds. See
