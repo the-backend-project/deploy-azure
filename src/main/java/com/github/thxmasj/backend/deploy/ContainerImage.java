@@ -13,7 +13,8 @@ import java.util.stream.Stream;
 
 /// A container image in the local Docker engine. The application is distributed as an image, whose file system is
 /// repackaged for Azure Functions, for the application and for its migrate admin process. An image that isn't in the
-/// local Docker engine is pulled, such as one a release published to a registry.
+/// local Docker engine is pulled, such as one a release published to a registry. A [ContainerApp] runs the image
+/// itself, from its registry, pinned by its digest, see [#pin(String)].
 ///
 /// @param entrypoint the entry point of the image, which arguments given when running it are passed to
 /// @param cmd the arguments passed to the entry point when running the image without arguments
@@ -52,6 +53,54 @@ public record ContainerImage(String id, String platform, List<String> entrypoint
     System.err.println("Pulling " + reference + " for " + PLATFORM);
     docker.run("pull", "--platform", PLATFORM, reference);
     return parse(reference, docker.run("image", "inspect", "--format", format, reference));
+  }
+
+  /// The image in its registry, pinned by its digest, as in `ghcr.io/example/engine@sha256:...`, so that a container app
+  /// runs the image the deployment saw, and a new image pushed with the same tag makes a new revision. A reference
+  /// with a digest is pinned already, and is given back as it is, without Docker. One with a tag, or none, is pulled
+  /// for [#PLATFORM], always, to find the digest the registry has for it now, which fails for an image that is only
+  /// local: push it first.
+  ///
+  /// @param reference a reference to the image in a registry, as Docker takes it
+  public static String pin(String reference) {
+    return pin(reference, new Docker() {
+      @Override
+      public String run(String... arguments) {
+        return docker(arguments);
+      }
+
+      @Override
+      public Optional<String> tryRun(String... arguments) {
+        return ContainerImage.tryRun(command(arguments));
+      }
+    });
+  }
+
+  static String pin(String reference, Docker docker) {
+    if (reference.contains("@sha256:"))
+      return reference;
+    System.err.println("Pulling " + reference + " for " + PLATFORM + " to pin it by its digest");
+    if (docker.tryRun("pull", "--platform", PLATFORM, reference).isEmpty())
+      throw new IllegalArgumentException("Image " + reference + " could not be pulled from its registry, which a"
+          + " container app pulls it from: push it to a registry the container app can pull it from without"
+          + " credentials, and give it by its name there");
+    // Fails for another platform
+    inspect(reference, docker);
+    // Docker gives the repositories of Docker Hub without docker.io/ and library/
+    String repository = repository(reference).replaceFirst("^docker\\.io/", "").replaceFirst("^library/", "");
+    return docker.run("image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", reference)
+        .lines()
+        .filter(digest -> repository(digest).equals(repository))
+        .findFirst()
+        .orElseThrow(() -> new IllegalStateException("Image " + reference + " has no digest of " + repository));
+  }
+
+  /// The repository of a reference, without its tag or digest, as in `ghcr.io/example/engine` for
+  /// `ghcr.io/example/engine:1.0`
+  static String repository(String reference) {
+    String name = reference.contains("@") ? reference.substring(0, reference.indexOf('@')) : reference;
+    int tag = name.lastIndexOf(':');
+    return tag > name.lastIndexOf('/') ? name.substring(0, tag) : name;
   }
 
   /// The Docker CLI

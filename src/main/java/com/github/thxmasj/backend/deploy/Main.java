@@ -1,5 +1,6 @@
 package com.github.thxmasj.backend.deploy;
 
+import static com.github.thxmasj.backend.deploy.ContainerAppArgs.containerAppArgs;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Alerts.alerts;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Database.database;
 import static com.github.thxmasj.backend.deploy.FunctionsAppArgs.Environment.environment;
@@ -21,8 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/// The Pulumi program deploying an application to Azure Functions, configured by the stack configuration described
-/// in `Pulumi.yaml`.
+/// The Pulumi program deploying an application to Azure Functions, or to Azure Container Apps, configured by the stack
+/// configuration described in `Pulumi.yaml`.
 ///
 /// Usage:
 ///
@@ -30,6 +31,11 @@ import java.util.Optional;
 /// - `java -jar target/deploy-azure.jar diagram <file> [<stack>]` draws the deployment diagram of the stack selected,
 ///   or of the one given, as SVG into the file, see [DeploymentDiagram]. Run it in the directory of `Pulumi.yaml`.
 public final class Main {
+
+  /// The value of `hosting` which deploys the application to a [FunctionsApp], the default
+  static final String FUNCTIONS = "functions";
+  /// The value of `hosting` which deploys the application to a [ContainerApp]
+  static final String CONTAINER_APPS = "containerApps";
 
   private Main() {}
 
@@ -50,11 +56,12 @@ public final class Main {
   static void stack(Context ctx) {
     Config config = ctx.config();
     String name = optional(config, "name").orElse(ctx.stackName());
+    String hosting = config.get("hosting").orElse(FUNCTIONS);
+    if (!hosting.equals(FUNCTIONS) && !hosting.equals(CONTAINER_APPS))
+      throw new IllegalArgumentException("hosting must be " + FUNCTIONS + " or " + CONTAINER_APPS + ", not " + hosting);
+    if (hosting.equals(CONTAINER_APPS))
+      checkContainerApps(config);
     Kafka kafka = kafka(ctx, config, name);
-
-    var args = functionsAppArgs(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
-    Optional<Output<String>> virtualNetworkId = virtualNetworkId(ctx, config, name);
-    virtualNetworkId.ifPresent(args::virtualNetworkId);
 
     var environment = environment().secrets(merge(
         config.getSecretObject("secretEnvironment", TypeShape.map(String.class, String.class))
@@ -63,6 +70,31 @@ public final class Main {
     ));
     config.getObject("environment", TypeShape.map(String.class, String.class)).ifPresent(environment::variables);
     config.getObject("urlEnvironment", TypeShape.list(String.class)).ifPresent(environment::urlVariables);
+
+    var alerts = alerts();
+    config.getObject("alertEmails", TypeShape.list(String.class)).ifPresent(alerts::emails);
+    config.getInteger("alertFrequency").ifPresent(alerts::frequency);
+
+    if (hosting.equals(CONTAINER_APPS)) {
+      var scale = ContainerAppArgs.Scale.scale();
+      config.getDouble("cpu").ifPresent(scale::cpu);
+      config.getInteger("maximumInstanceCount").ifPresent(scale::maximumReplicaCount);
+      var app = new ContainerApp(name, containerAppArgs(config.require("image"))
+          .environment(environment)
+          .scale(scale)
+          .alerts(alerts)
+          .build(), ComponentResourceOptions.Empty);
+      ctx.export("url", app.url());
+      ctx.export("resourceGroupName", app.resourceGroupName());
+      ctx.export("containerAppName", app.containerAppName());
+      ctx.export("keyVaultName", app.keyVaultName());
+      ctx.export("keyVaultUri", app.keyVaultUri());
+      return;
+    }
+
+    var args = functionsAppArgs(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
+    Optional<Output<String>> virtualNetworkId = virtualNetworkId(ctx, config, name);
+    virtualNetworkId.ifPresent(args::virtualNetworkId);
     args.environment(environment);
 
     if (config.getBoolean("database").orElse(false)) {
@@ -82,9 +114,6 @@ public final class Main {
     config.getInteger("maximumInstanceCount").ifPresent(scale::maximumInstanceCount);
     args.scale(scale);
 
-    var alerts = alerts();
-    config.getObject("alertEmails", TypeShape.list(String.class)).ifPresent(alerts::emails);
-    config.getInteger("alertFrequency").ifPresent(alerts::frequency);
     args.alerts(alerts);
 
     args.functions(functions().definitions(kafka.functions()).hostExtensions(kafka.hostExtensions()));
@@ -97,6 +126,22 @@ public final class Main {
     app.databaseName().ifPresent(database -> ctx.export("databaseName", database));
     ctx.export("keyVaultName", app.keyVaultName());
     ctx.export("keyVaultUri", app.keyVaultUri());
+  }
+
+  /// Fails for the settings a container app has nothing for: a database, Kafka triggers and a virtual network
+  private static void checkContainerApps(Config config) {
+    List<String> unsupported = new ArrayList<>();
+    if (config.getBoolean("database").orElse(false))
+      unsupported.add("database");
+    if (!config.getObject("kafkaTriggers", TypeShape.list(Object.class)).orElse(List.of()).isEmpty())
+      unsupported.add("kafkaTriggers");
+    if (config.getBoolean("virtualNetwork").orElse(false))
+      unsupported.add("virtualNetwork");
+    if (optional(config, "virtualNetworkId").isPresent())
+      unsupported.add("virtualNetworkId");
+    if (!unsupported.isEmpty())
+      throw new IllegalArgumentException("An application deployed to Container Apps has no database, Kafka triggers"
+          + " or virtual network, so leave out " + String.join(", ", unsupported) + ", or set hosting to " + FUNCTIONS);
   }
 
   /// The database `databaseId` of another stack, or else one which this stack creates, in a server of its own, and

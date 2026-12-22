@@ -69,12 +69,61 @@ public class ContainerImageTest {
         .hasMessageContaining("pull it with --platform linux/amd64");
   }
 
+  @Test
+  public void whenPinnedByDigestThenTheReferenceIsKeptWithoutDocker() {
+    FakeDocker docker = new FakeDocker(false, "");
+    String reference = "ghcr.io/example/engine@sha256:def";
+    assertThat(ContainerImage.pin(reference, docker)).isEqualTo(reference);
+    assertThat(docker.commands).isEmpty();
+  }
+
+  @Test
+  public void whenPinnedByTagThenItIsPulledAndPinnedByTheDigestOfItsRepository() {
+    FakeDocker docker = new FakeDocker(true, "sha256:abc\nlinux/amd64\nE /app\n\n");
+    docker.repoDigests = "localhost:5000/engine@sha256:other\nghcr.io/example/engine@sha256:def\n";
+    assertThat(ContainerImage.pin("ghcr.io/example/engine:1.0", docker)).isEqualTo("ghcr.io/example/engine@sha256:def");
+    assertThat(docker.commands.getFirst()).isEqualTo(List.of("pull", "--platform", "linux/amd64",
+        "ghcr.io/example/engine:1.0"));
+  }
+
+  @Test
+  public void whenPinnedFromDockerHubThenItsRepositoryIsAsDockerGivesIt() {
+    FakeDocker docker = new FakeDocker(true, "sha256:abc\nlinux/amd64\nE /app\n\n");
+    docker.repoDigests = "nginx@sha256:def\n";
+    assertThat(ContainerImage.pin("docker.io/library/nginx:1", docker)).isEqualTo("nginx@sha256:def");
+  }
+
+  @Test
+  public void whenTheImageCannotBePulledThenPinningFails() {
+    FakeDocker docker = new FakeDocker(true, "sha256:abc\nlinux/amd64\nE /app\n\n");
+    docker.pullable = false;
+    assertThatThrownBy(() -> ContainerImage.pin("engine", docker)).hasMessageContaining("could not be pulled");
+  }
+
+  @Test
+  public void whenPinnedImageIsForOtherPlatformThenFails() {
+    FakeDocker docker = new FakeDocker(true, "sha256:abc\nlinux/arm64\nE /app\n\n");
+    assertThatThrownBy(() -> ContainerImage.pin("ghcr.io/example/engine:1.0", docker))
+        .hasMessageContaining("linux/arm64");
+  }
+
+  @Test
+  public void theRepositoryIsTheReferenceWithoutTagOrDigest() {
+    assertThat(ContainerImage.repository("engine")).isEqualTo("engine");
+    assertThat(ContainerImage.repository("engine:1.0")).isEqualTo("engine");
+    assertThat(ContainerImage.repository("localhost:5000/engine")).isEqualTo("localhost:5000/engine");
+    assertThat(ContainerImage.repository("localhost:5000/engine:1.0")).isEqualTo("localhost:5000/engine");
+    assertThat(ContainerImage.repository("ghcr.io/example/engine@sha256:def")).isEqualTo("ghcr.io/example/engine");
+  }
+
   /// Docker with an image that is only local once pulled, unless it is local from the start
   private static final class FakeDocker implements ContainerImage.Docker {
 
     private final List<List<String>> commands = new ArrayList<>();
     private final String inspectOutput;
     private boolean local;
+    private boolean pullable = true;
+    private String repoDigests = "";
 
     FakeDocker(boolean local, String inspectOutput) {
       this.local = local;
@@ -91,10 +140,13 @@ public class ContainerImageTest {
       commands.add(List.of(arguments));
       return switch (arguments[0]) {
         case "pull" -> {
+          if (!pullable)
+            yield Optional.empty();
           local = true;
           yield Optional.of("");
         }
-        case "image" -> local ? Optional.of(inspectOutput) : Optional.empty();
+        case "image" -> !local ? Optional.empty()
+            : Optional.of(arguments[3].contains("RepoDigests") ? repoDigests : inspectOutput);
         default -> throw new IllegalArgumentException(String.join(" ", arguments));
       };
     }

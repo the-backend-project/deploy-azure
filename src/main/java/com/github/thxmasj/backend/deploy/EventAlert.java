@@ -22,9 +22,9 @@ import java.util.Locale;
 
 /// The alert on the events of a severity, for each of the severities which call for attention. An application writes
 /// its events for monitoring as lines of JSON to stdout, in the format the README describes in "What an application has
-/// to do", which the Functions host logs as traces in Application Insights. The alert is a log search alert of Azure Monitor on the
-/// traces which are lines of the severity. It is split by the dimensions, so an alert is fired for each entity type
-/// and event type which has events of the severity.
+/// to do", which the Functions host logs as traces in Application Insights, and Container Apps as console logs in Log
+/// Analytics, see [Logs]. The alert is a log search alert of Azure Monitor on the lines of the severity. It is split by
+/// the dimensions, so an alert is fired for each entity type and event type which has events of the severity.
 public enum EventAlert {
 
   Warning(2),
@@ -45,19 +45,47 @@ public enum EventAlert {
     return azureSeverity;
   }
 
+  /// Where the lines of an application are logged, as a table with the columns `timestamp` and `message`, the line
+  public enum Logs {
+
+    /// The traces of Application Insights, which the Functions host writes what a function app writes to stdout to
+    TRACES("traces"),
+    /// The console logs of Container Apps in a Log Analytics workspace, which an environment logging to the workspace
+    /// writes what its container apps write to stdout to, a line in each row
+    CONTAINER_APPS("ContainerAppConsoleLogs_CL\n| project timestamp = TimeGenerated, message = Log_s");
+
+    private final String source;
+
+    Logs(String source) {
+      this.source = source;
+    }
+
+    /// The start of a query of the lines, in the query language of Azure Monitor: the table, renaming its columns if
+    /// they have other names
+    public String source() {
+      return source;
+    }
+
+  }
+
   /// The severity as it is written in the lines
   public String severity() {
     return name().toUpperCase(Locale.ROOT);
   }
 
-  /// The query of the alert, on the tables of Application Insights: the lines of the severity, which the alert
-  /// counts. The other lines the application writes are not JSON, or have no such severity. `has` finds the lines
-  /// with the severity in the index of the table, so only those are parsed. A line which is not of an event, such as a
+  /// The query of the alert on the traces of Application Insights, see [#query(Logs)]
+  public String query() {
+    return query(Logs.TRACES);
+  }
+
+  /// The query of the alert, on the table of the logs: the lines of the severity, which the alert counts. The other
+  /// lines the application writes are not JSON, or have no such severity. `has` finds the lines with the severity in
+  /// the index of the table, so only those are parsed. A line which is not of an event, such as a
   /// failure of a worker of the state machine, has no entity type or event type, and gets a placeholder as its
   /// dimensions.
-  public String query() {
+  public String query(Logs logs) {
     return """
-        traces
+        %2$s
         | where message startswith "{" and message has "%1$s"
         | extend line = parse_json(message)
         | where line.severity == "%1$s"
@@ -70,21 +98,38 @@ public enum EventAlert {
             eventNumber = toint(line.eventNumber),
             correlationId = tostring(line.correlationId),
             message = tostring(line.message)
-        """.formatted(severity());
+        """.formatted(severity(), logs.source());
   }
 
-  /// Creates the alert rule of every severity, on the traces of an Application Insights component.
+  /// Creates the alert rule of every severity, on the traces of an Application Insights component, see
+  /// [#createAll(String, Output, Output, Logs, List, int, CustomResourceOptions)]
+  public static void createAll(
+      String name,
+      Output<String> resourceGroupName,
+      Output<String> applicationInsightsId,
+      List<String> emails,
+      int frequency,
+      CustomResourceOptions options
+  ) {
+    createAll(name, resourceGroupName, applicationInsightsId, Logs.TRACES, emails, frequency, options);
+  }
+
+  /// Creates the alert rule of every severity, on the logs of an application.
   ///
   /// Every evaluation of a rule looks at the period since the previous one, so every event is counted once. A fired
   /// alert is not resolved when a period passes without events, as its events have happened for good.
   ///
   /// @param name name of the application, which the resources are named after
+  /// @param scope the resource id of what holds the logs: an Application Insights component for [Logs#TRACES], a Log
+  ///     Analytics workspace for [Logs#CONTAINER_APPS]
+  /// @param logs where the lines are logged
   /// @param emails email addresses notified of the alerts. With none, the alerts are seen in Azure Monitor only.
   /// @param frequency minutes between the evaluations of a rule
   public static void createAll(
       String name,
       Output<String> resourceGroupName,
-      Output<String> applicationInsightsId,
+      Output<String> scope,
+      Logs logs,
       List<String> emails,
       int frequency,
       CustomResourceOptions options
@@ -114,12 +159,12 @@ public enum EventAlert {
               + " entity type and event type")
           .severity((double) alert.azureSeverity())
           .enabled(true)
-          .scopes(applicationInsightsId.applyValue(List::of))
+          .scopes(scope.applyValue(List::of))
           .evaluationFrequency(period)
           .windowSize(period)
           .criteria(ScheduledQueryRuleCriteriaArgs.builder()
               .allOf(ConditionArgs.builder()
-                  .query(alert.query())
+                  .query(alert.query(logs))
                   .timeAggregation(TimeAggregation.Count)
                   .operator(ConditionOperator.GreaterThan)
                   .threshold(0.0)
