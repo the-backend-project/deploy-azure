@@ -83,6 +83,7 @@ public final class Main {
           .environment(environment)
           .scale(scale)
           .alerts(alerts)
+          .location(optional(config, "containerAppLocation").orElse(null))
           .build(), ComponentResourceOptions.Empty);
       ctx.export("url", app.url());
       ctx.export("resourceGroupName", app.resourceGroupName());

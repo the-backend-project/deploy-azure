@@ -24,11 +24,16 @@ import java.util.Objects;
 /// @param environment the environment variables of the application
 /// @param scale how the container app scales
 /// @param alerts the alerts on the events the application writes for monitoring
+/// @param location the region of the container app and all the resources the [ContainerApp] creates, such as
+///     `uksouth`, or `null` for the region of the stack, `azure-native:location`. The rest of the stack stays in its
+///     region. Give it where Azure is short of capacity for new Container Apps environments in the region of the stack.
+///     Changing it replaces the resources of the container app, its environment included.
 public record ContainerAppArgs(
     String image,
     FunctionsAppArgs.Environment environment,
     Scale scale,
-    FunctionsAppArgs.Alerts alerts
+    FunctionsAppArgs.Alerts alerts,
+    String location
 ) {
 
   public ContainerAppArgs {
@@ -36,6 +41,12 @@ public record ContainerAppArgs(
     Objects.requireNonNull(environment, "environment");
     Objects.requireNonNull(scale, "scale");
     Objects.requireNonNull(alerts, "alerts");
+  }
+
+  /// The arguments in the region of the stack
+  public ContainerAppArgs(String image, FunctionsAppArgs.Environment environment, Scale scale,
+      FunctionsAppArgs.Alerts alerts) {
+    this(image, environment, scale, alerts, null);
   }
 
   /// A builder of the arguments, with the defaults of every setting but the image
@@ -51,6 +62,7 @@ public record ContainerAppArgs(
     private FunctionsAppArgs.Environment environment = FunctionsAppArgs.Environment.environment().build();
     private Scale scale = Scale.scale().build();
     private FunctionsAppArgs.Alerts alerts = FunctionsAppArgs.Alerts.alerts().build();
+    private String location;
 
     private Builder(String image) {
       this.image = image;
@@ -89,8 +101,14 @@ public record ContainerAppArgs(
       return alerts(alerts.build());
     }
 
+    /// See [ContainerAppArgs#location()]. Default the region of the stack.
+    public Builder location(String location) {
+      this.location = location;
+      return this;
+    }
+
     public ContainerAppArgs build() {
-      return new ContainerAppArgs(image, environment, scale, alerts);
+      return new ContainerAppArgs(image, environment, scale, alerts, location);
     }
 
   }

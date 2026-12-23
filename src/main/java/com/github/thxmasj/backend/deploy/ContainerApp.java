@@ -62,6 +62,9 @@ import java.util.Optional;
 /// - the alerts on the events the application writes for monitoring, on the console logs of the workspace, see
 ///   [EventAlert.Logs#CONTAINER_APPS].
 ///
+/// All of them are in a resource group of its own, and in the region of [ContainerAppArgs#location()], which is that of
+/// the stack, `azure-native:location`, unless it is given.
+///
 /// The ingress of Container Apps ends a request after 240 seconds, as the front end of a function app does after 230.
 public class ContainerApp extends ComponentResource {
 
@@ -91,14 +94,19 @@ public class ContainerApp extends ComponentResource {
     // The diagram shows the image by its name only, and doesn't need Docker
     String image = DiagramModel.drawing ? args.image() : ContainerImage.pin(args.image());
 
-    var group = new ResourceGroup(name, ResourceGroupArgs.Empty, child());
+    // A resource takes the region of the provider, not that of its resource group, so each one is given the region,
+    // or none for that of the provider
+    Output<String> location = args.location() == null ? null : Output.of(args.location());
+    var group = new ResourceGroup(name, ResourceGroupArgs.builder().location(location).build(), child());
     var identity = new UserAssignedIdentity(name, UserAssignedIdentityArgs.builder()
         .resourceGroupName(group.name())
+        .location(location)
         .build(), child());
-    var vault = new SecretVault(name, group.name(), identity.principalId(), environmentArgs.secrets(), this);
+    var vault = new SecretVault(name, group.name(), location, identity.principalId(), environmentArgs.secrets(), this);
 
     var workspace = new Workspace(name, WorkspaceArgs.builder()
         .resourceGroupName(group.name())
+        .location(location)
         .sku(WorkspaceSkuArgs.builder().name(WorkspaceSkuNameEnum.PerGB2018).build())
         .retentionInDays(30)
         .build(), child());
@@ -110,6 +118,7 @@ public class ContainerApp extends ComponentResource {
         .asSecret();
     var environment = new ManagedEnvironment(name, ManagedEnvironmentArgs.builder()
         .resourceGroupName(group.name())
+        .location(location)
         .workloadProfiles(WorkloadProfileArgs.builder().name(CONSUMPTION).workloadProfileType(CONSUMPTION).build())
         .appLogsConfiguration(AppLogsConfigurationArgs.builder()
             .destination("log-analytics")
@@ -120,8 +129,8 @@ public class ContainerApp extends ComponentResource {
             .build())
         .build(), child());
     if (args.alerts().frequency() > 0)
-      EventAlert.createAll(name, group.name(), workspace.id(), EventAlert.Logs.CONTAINER_APPS, args.alerts().emails(),
-          args.alerts().frequency(), child());
+      EventAlert.createAll(name, group.name(), workspace.id(), EventAlert.Logs.CONTAINER_APPS, args.location(),
+          args.alerts().emails(), args.alerts().frequency(), child());
 
     // The container app is named by the program, in an environment of its own, so that its URL is known before it is
     // created and can be given to the application
@@ -159,6 +168,7 @@ public class ContainerApp extends ComponentResource {
     Builder appArgs = com.pulumi.azurenative.app.ContainerAppArgs.builder()
         .containerAppName(name)
         .resourceGroupName(group.name())
+        .location(location)
         .managedEnvironmentId(environment.id())
         .workloadProfileName(CONSUMPTION)
         .identity(ManagedServiceIdentityArgs.builder()

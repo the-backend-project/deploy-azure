@@ -49,16 +49,18 @@ final class SecretVault {
 
   /// @param name          the name of the application, which the resources are named after
   /// @param resourceGroup the name of the resource group of the application
+  /// @param location      the region of the vault, or `null` for the region of the provider, `azure-native:location`
   /// @param principalId   the principal id of the identity which reads the secrets
   /// @param secrets       the secret environment variables, by name
   /// @param parent        the parent of the resources
-  SecretVault(String name, Output<String> resourceGroup, Output<String> principalId,
+  SecretVault(String name, Output<String> resourceGroup, Output<String> location, Output<String> principalId,
       Output<Map<String, String>> secrets, Resource parent) {
     // Vault names are at most 24 letters, digits and hyphens, including the 8 random characters added
     String vaultName = name.replace("-", "");
     vaultName = vaultName.substring(0, Math.min(16, vaultName.length()));
     this.vault = new Vault(vaultName, VaultArgs.builder()
         .resourceGroupName(resourceGroup)
+        .location(location)
         .properties(AuthorizationFunctions.getClientConfig().applyValue(c -> VaultPropertiesArgs.builder()
             .tenantId(c.tenantId())
             .sku(SkuArgs.builder().family(Either.ofRight(SkuFamily.A)).name(SkuName.Standard).build())

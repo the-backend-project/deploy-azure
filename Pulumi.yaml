@@ -81,6 +81,10 @@ config:
     type: string
     default: "0.5"
     description: vCPUs of each replica of the container app, 0.25 to 4 in steps of 0.25, each with 2 GiB of memory per vCPU. Only used for containerApps.
+  containerAppLocation:
+    type: string
+    default: ""
+    description: Region of the container app and its resources, e.g. uksouth, where Azure is short of capacity for new Container Apps environments in azure-native:location. Defaults to azure-native:location. Only used for containerApps.
   maximumInstanceCount:
     type: integer
     default: 10
