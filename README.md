@@ -183,7 +183,7 @@ The apps of the backend project write these lines with its `JsonLinesListener` (
 
 ## Regions
 
-The region is set with `azure-native:location`, and must support both of these:
+The region is set with `azure-native:location`, and must support these:
 
 - **Flex Consumption with the `custom` runtime.** `az functionapp list-flexconsumption-locations` lists the regions
   with Flex Consumption, and `az functionapp list-flexconsumption-runtimes --location <region> --runtime custom` shows
@@ -201,6 +201,14 @@ The region is set with `azure-native:location`, and must support both of these:
 
   `Available` means servers can be created. `Visible`, with a reason, means they can't, unless a support request of
   the type "Service and subscription limits" lifts the restriction.
+
+- **Capacity for new Container Apps environments**, for an application on [Container Apps](#container-apps). Azure
+  limits the capacity of a region as a whole, and when it is short the deployment fails when creating the environment,
+  with `ManagedEnvironmentCapacityHeavyUsageError`, or the environment never finishes being created. Microsoft gives no
+  time to retry after, and quota doesn't help (see [heavy usage](https://aka.ms/aca/heavyuse)). Environments which
+  already exist aren't affected. `swedencentral` has been short for months, on and off since 2026-10. Set
+  `containerAppLocation` to put the container app and its resources in another region, such as `uksouth` or
+  `francecentral`, while the rest of the stack stays in `azure-native:location`.
 
 As an example, a new subscription checked on 2026-11-13 could create servers in `swedencentral`, `germanywestcentral`
 and `francecentral`, but not in `northeurope`, `westeurope`, `norwayeast`, `uksouth` or `eastus2`. All of these have
@@ -472,6 +480,19 @@ What an application has to do stays the same, but its image doesn't have to run 
 outputs `url`, `resourceGroupName`, `containerAppName`, `keyVaultName` and `keyVaultUri`. The URL is that of the
 container app, `https://<name>.<the default domain of its environment>/`, which `urlEnvironment` is set to as well,
 without the slash at the end.
+
+**The region.** The container app and all of its resources above are in the region of the stack,
+`azure-native:location`, unless `containerAppLocation` is set to another one, such as `uksouth`, for a region short of
+capacity for new Container Apps environments (see [Regions](#regions)):
+
+```shell
+pulumi config set containerAppLocation uksouth
+```
+
+The rest of the stack, such as the function apps and Event Hubs of other applications, stays where it is. Their calls to
+the URL of the container app, and the container app's to them, cross the regions, which adds about 20–30 ms between
+`swedencentral` and `uksouth` or `francecentral`. Changing the region replaces the resources of the container app, its
+environment included, and gives the container app another URL, as the default domain of its environment changes.
 
 An application on Container Apps has no database, no Kafka triggers and no virtual network, and the deployment fails if
 `database`, `kafkaTriggers`, `virtualNetwork` or `virtualNetworkId` is set. Its own Kafka clients reach Event Hubs as on
@@ -759,7 +780,8 @@ The component `ContainerApp` deploys an application without a database to Contai
 [Container Apps](#container-apps)). It takes a name, which must also be that of a container app, at most 32 characters,
 and `ContainerAppArgs`, built with `ContainerAppArgs.containerAppArgs(image)`, whose groups `Environment` and `Alerts`
 are those of `FunctionsAppArgs`, and whose `Scale` has `cpu` and `maximumReplicaCount`, the `cpu` and
-`maximumInstanceCount` of the configuration. Its `url()` may be given to other applications in their `outputs`:
+`maximumInstanceCount` of the configuration. Its `location`, `containerAppLocation` in the configuration, is the region
+of the container app and all of its resources, by default that of the stack. Its `url()` may be given to other applications in their `outputs`:
 
 ```java
 import static com.github.thxmasj.backend.deploy.ContainerAppArgs.Scale.scale;
@@ -1014,6 +1036,7 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 | `databaseId` | Created | Resource id of the database of another stack, its output `databaseId`, which the application shares. See [Sharing a database](#sharing-a-database). |
 | `instanceMemory` | `512` | Memory in MB of each instance of the function app: 512, 2048 or 4096. Not used on Container Apps. |
 | `cpu` | `0.5` | vCPUs of each replica of the container app, from 0.25 to 4 in steps of 0.25, each with 2 GiB of memory. Used on Container Apps only. |
+| `containerAppLocation` | `azure-native:location` | Region of the container app and all of its resources, such as `uksouth`, where Azure is short of capacity for new Container Apps environments in the region of the stack. Used on Container Apps only. See [Container Apps](#container-apps). |
 | `maximumInstanceCount` | `10` | Maximum number of instances the function app, or replicas the container app, scales out to |
 | `alertEmails` | `[]` | Email addresses notified of the [alerts](https://the-backend-project.github.io/backend/monitoring/#alerts) on events of severity warning, error and critical. With none, the alerts are seen in Azure Monitor only. |
 | `alertFrequency` | `15` | Minutes between the evaluations of the alerts, e.g. 1, 5, 10 or 15, or `0` for no alerts. The frequent ones [cost](https://the-backend-project.github.io/backend/monitoring/#costs) more. |

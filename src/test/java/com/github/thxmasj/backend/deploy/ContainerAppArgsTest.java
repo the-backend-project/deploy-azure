@@ -15,6 +15,7 @@ public class ContainerAppArgsTest {
     assertThat(args.scale()).isEqualTo(new ContainerAppArgs.Scale(0.5, 10));
     assertThat(args.alerts().frequency()).isEqualTo(15);
     assertThat(args.environment().variables()).isEmpty();
+    assertThat(args.location()).isNull();
   }
 
   @Test

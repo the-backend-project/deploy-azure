@@ -285,7 +285,7 @@ public class FunctionsApp extends ComponentResource {
     var identity = new UserAssignedIdentity(name, UserAssignedIdentityArgs.builder()
         .resourceGroupName(group.name())
         .build(), child());
-    var vault = new SecretVault(name, group.name(), identity.principalId(), environmentArgs.secrets(), this);
+    var vault = new SecretVault(name, group.name(), null, identity.principalId(), environmentArgs.secrets(), this);
 
     // Database
 

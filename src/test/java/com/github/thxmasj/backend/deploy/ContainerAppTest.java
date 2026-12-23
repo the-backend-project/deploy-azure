@@ -29,6 +29,15 @@ public class ContainerAppTest {
   private static final String ENVIRONMENT = "azure-native:app:ManagedEnvironment";
   private static final String CONTAINER_APP = "azure-native:app:ContainerApp";
   private static final String RULE = "azure-native:monitor:ScheduledQueryRule";
+  /// The types of the resources of a container app which are in a region, an alert rule for each severity
+  private static final List<String> REGIONAL = List.of(
+      "azure-native:resources:ResourceGroup",
+      "azure-native:managedidentity:UserAssignedIdentity",
+      "azure-native:keyvault:Vault",
+      "azure-native:operationalinsights:Workspace",
+      ENVIRONMENT,
+      CONTAINER_APP,
+      RULE, RULE, RULE);
 
   // The resources registered, with their inputs
   private final List<Mocks.ResourceArgs> registered = new CopyOnWriteArrayList<>();
@@ -129,6 +138,28 @@ public class ContainerAppTest {
   }
 
   @Test
+  void everyResourceIsInTheRegionGiven() {
+    deploy(containerAppArgs(IMAGE)
+        .location("uksouth")
+        .environment(environment().secrets(Output.of(Map.of("API_KEY", "secret"))))
+        .alerts(alerts().emails(List.of("ops@example.com")))
+        .build());
+
+    assertThat(regional()).extracting(r -> r.type).containsExactlyInAnyOrder(REGIONAL.toArray(String[]::new));
+    assertThat(regional()).allSatisfy(r -> assertThat(r.inputs).as(r.type).containsEntry("location", "uksouth"));
+    // Action groups are global
+    assertThat(inputs("azure-native:monitor:ActionGroup")).containsEntry("location", "Global");
+  }
+
+  @Test
+  void everyResourceIsInTheRegionOfTheStackByDefault() {
+    deploy(containerAppArgs(IMAGE).build());
+
+    assertThat(regional()).extracting(r -> r.type).containsExactlyInAnyOrder(REGIONAL.toArray(String[]::new));
+    assertThat(regional()).allSatisfy(r -> assertThat(r.inputs).as(r.type).doesNotContainKey("location"));
+  }
+
+  @Test
   void anEnvironmentVariableIsSetOnce() {
     assertThatThrownBy(() -> deploy(containerAppArgs(IMAGE)
         .environment(environment().variables(Map.of("PORT", "80")))
@@ -160,6 +191,11 @@ public class ContainerAppTest {
     PulumiTest.withMocks(new ContainerAppMocks(registered))
         .runTest(_ -> new ContainerApp(name, args, ComponentResourceOptions.Empty))
         .throwOnError();
+  }
+
+  /// The resources of a container app which are in a region, one of each type but the alert rules, one of each severity
+  private List<Mocks.ResourceArgs> regional() {
+    return registered.stream().filter(r -> REGIONAL.contains(r.type)).toList();
   }
 
   private Map<String, Object> inputs(String type) {

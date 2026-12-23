@@ -108,7 +108,7 @@ public enum EventAlert {
   }
 
   /// Creates the alert rule of every severity, on the traces of an Application Insights component, see
-  /// [#createAll(String, Output, Output, Logs, List, int, CustomResourceOptions)]
+  /// [#createAll(String, Output, Output, Logs, String, List, int, CustomResourceOptions)]
   public static void createAll(
       String name,
       Output<String> resourceGroupName,
@@ -120,6 +120,20 @@ public enum EventAlert {
     createAll(name, resourceGroupName, applicationInsightsId, Logs.TRACES, emails, frequency, options);
   }
 
+  /// Creates the alert rule of every severity, on the logs of an application, in the region of the provider, see
+  /// [#createAll(String, Output, Output, Logs, String, List, int, CustomResourceOptions)]
+  public static void createAll(
+      String name,
+      Output<String> resourceGroupName,
+      Output<String> scope,
+      Logs logs,
+      List<String> emails,
+      int frequency,
+      CustomResourceOptions options
+  ) {
+    createAll(name, resourceGroupName, scope, logs, null, emails, frequency, options);
+  }
+
   /// Creates the alert rule of every severity, on the logs of an application.
   ///
   /// Every evaluation of a rule looks at the period since the previous one, so every event is counted once. A fired
@@ -129,6 +143,8 @@ public enum EventAlert {
   /// @param scope the resource id of what holds the logs: an Application Insights component for [Logs#TRACES], a Log
   ///     Analytics workspace for [Logs#CONTAINER_APPS]
   /// @param logs where the lines are logged
+  /// @param location the region of the alert rules, that of what holds the logs, or `null` for the region of the
+  ///     provider, `azure-native:location`
   /// @param emails email addresses notified of the alerts. With none, the alerts are seen in Azure Monitor only.
   /// @param frequency minutes between the evaluations of a rule
   public static void createAll(
@@ -136,6 +152,7 @@ public enum EventAlert {
       Output<String> resourceGroupName,
       Output<String> scope,
       Logs logs,
+      String location,
       List<String> emails,
       int frequency,
       CustomResourceOptions options
@@ -188,6 +205,8 @@ public enum EventAlert {
                   .build())
               .build())
           .autoMitigate(false);
+      if (location != null)
+        rule.location(location);
       if (notification != null)
         rule.actions(ActionsArgs.builder().actionGroups(notification.id().applyValue(List::of)).build());
       new ScheduledQueryRule(name + "-" + alert.name().toLowerCase(Locale.ROOT) + "-events", rule.build(), options);
