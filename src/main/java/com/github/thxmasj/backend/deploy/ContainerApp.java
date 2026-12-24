@@ -208,14 +208,18 @@ public class ContainerApp extends ComponentResource {
     // The identity must have access to the secrets before the container app resolves them
     var app = new com.pulumi.azurenative.app.ContainerApp(name, appArgs.build(), child(vault.access()));
 
-    this.url = Output.tuple(app.configuration(), hostName).applyValue(t -> {
+    // The host name of the ingress is checked against the one given to the application. The configuration it is read
+    // from is secret, as it holds the secrets of the container app, so the check is an output of the component of its
+    // own, which fails the update, and the URL, which isn't secret, waits on the container app but not on the check
+    Output<String> ingressHostName = Output.tuple(app.configuration(), hostName).applyValue(t -> {
       String fqdn = t.t1.flatMap(ConfigurationResponse::ingress).map(IngressResponse::fqdn).orElseThrow(() ->
           new IllegalStateException("The container app has no ingress"));
       if (!fqdn.equals(t.t2))
         throw new IllegalStateException("The host name of the container app is " + fqdn + ", not " + t.t2
             + " as given to the application");
-      return "https://" + fqdn + "/";
+      return fqdn;
     });
+    this.url = Output.tuple(app.id(), hostName).applyValue(t -> "https://" + t.t2 + "/");
     this.resourceGroupName = group.name();
     this.containerAppName = app.name();
     this.keyVaultName = vault.name();
@@ -225,6 +229,7 @@ public class ContainerApp extends ComponentResource {
             Optional.empty(), Optional.empty()));
     Map<String, Output<?>> outputs = new LinkedHashMap<>();
     outputs.put("url", url);
+    outputs.put("ingressHostName", ingressHostName);
     outputs.put("resourceGroupName", resourceGroupName);
     outputs.put("containerAppName", containerAppName);
     outputs.put("keyVaultName", keyVaultName);
@@ -232,7 +237,9 @@ public class ContainerApp extends ComponentResource {
     registerOutputs(outputs);
   }
 
-  /// The URL of the container app, `https://`, its host name and `/`, as [FunctionsApp#url()] is
+  /// The URL of the container app, `https://`, its host name and `/`, as [FunctionsApp#url()] is. It isn't secret,
+  /// though the configuration of the container app, which its ingress's host name is checked against, is when it has
+  /// secrets.
   public Output<String> url() {
     return url;
   }

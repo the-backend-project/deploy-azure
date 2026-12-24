@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.pulumi.core.Output;
+import com.pulumi.core.internal.Internal;
 import com.pulumi.resources.ComponentResourceOptions;
 import com.pulumi.test.Mocks;
 import com.pulumi.test.PulumiTest;
@@ -29,6 +30,10 @@ public class ContainerAppTest {
   private static final String ENVIRONMENT = "azure-native:app:ManagedEnvironment";
   private static final String CONTAINER_APP = "azure-native:app:ContainerApp";
   private static final String RULE = "azure-native:monitor:ScheduledQueryRule";
+  /// The domain of the ingress the mocks give the container app, and the one which makes its configuration secret, as
+  /// azure-native returns it when the container app has secrets
+  private static final String DOMAIN = "engine.azurecontainerapps.io";
+  private static final String SECRET_CONFIGURATION = "secret";
   /// The types of the resources of a container app which are in a region, an alert rule for each severity
   private static final List<String> REGIONAL = List.of(
       "azure-native:resources:ResourceGroup",
@@ -128,6 +133,37 @@ public class ContainerAppTest {
   }
 
   @Test
+  void theUrlIsNotSecretThoughTheConfigurationIs() {
+    AtomicReference<Output<String>> url = new AtomicReference<>();
+    PulumiTest.withMocks(new ContainerAppMocks(registered, SECRET_CONFIGURATION))
+        .runTest(_ -> url.set(new ContainerApp("engine", containerAppArgs(IMAGE)
+            .environment(environment().secrets(Output.of(Map.of("API_KEY", "secret"))))
+            .build(), ComponentResourceOptions.Empty).url()))
+        .throwOnError();
+    assertThat(PulumiTest.extractValue(url.get())).isEqualTo("https://engine.engine.azurecontainerapps.io/");
+    assertThat(Internal.of(url.get()).isSecret().join()).isFalse();
+  }
+
+  @Test
+  void theConfigurationOfTheMocksIsSecret() {
+    AtomicReference<Output<?>> configuration = new AtomicReference<>();
+    PulumiTest.withMocks(new ContainerAppMocks(registered, SECRET_CONFIGURATION))
+        .runTest(_ -> configuration.set(new com.pulumi.azurenative.app.ContainerApp("engine",
+            com.pulumi.azurenative.app.ContainerAppArgs.builder().resourceGroupName("engine").build()).configuration()))
+        .throwOnError();
+    assertThat(Internal.of(configuration.get()).isSecret().join()).isTrue();
+  }
+
+  @Test
+  void anIngressWithAnotherHostNameFailsTheUpdate() {
+    assertThatThrownBy(() -> PulumiTest.withMocks(new ContainerAppMocks(registered, "elsewhere.azurecontainerapps.io"))
+        .runTest(_ -> new ContainerApp("engine", containerAppArgs(IMAGE).build(), ComponentResourceOptions.Empty))
+        .throwOnError())
+        .hasStackTraceContaining("The host name of the container app is engine.elsewhere.azurecontainerapps.io, not"
+            + " engine.engine.azurecontainerapps.io");
+  }
+
+  @Test
   void theAlertsAreOnTheConsoleLogsOfTheWorkspace() {
     deploy(containerAppArgs(IMAGE).alerts(alerts().frequency(5)).build());
 
@@ -213,8 +249,17 @@ public class ContainerAppTest {
   }
 
   /// Mocks giving each resource its name and a suffix as its id, the outputs the component reads, and the host name of
-  /// the container app in the default domain of its environment
-  private record ContainerAppMocks(List<Mocks.ResourceArgs> registered) implements Mocks {
+  /// the container app in the domain given, by default that of its environment, with the configuration secret for
+  /// [#SECRET_CONFIGURATION]
+  private record ContainerAppMocks(List<Mocks.ResourceArgs> registered, String domain) implements Mocks {
+
+    /// The marker of a secret value in the outputs of a resource, as Pulumi serializes them
+    private static final String SIGNATURE = "4dabf18193072939515e22adb298388d";
+    private static final String SECRET = "1b47061264138c4ac30d75fd1eb44270";
+
+    ContainerAppMocks(List<Mocks.ResourceArgs> registered) {
+      this(registered, DOMAIN);
+    }
 
     @Override
     public CompletableFuture<ResourceResult> newResourceAsync(ResourceArgs args) {
@@ -238,9 +283,11 @@ public class ContainerAppTest {
         }
         case CONTAINER_APP -> {
           @SuppressWarnings("unchecked")
-          Map<String, Object> configuration = new HashMap<>((Map<String, Object>) args.inputs.get("configuration"));
-          configuration.put("ingress", Map.of("fqdn", args.name + ".engine.azurecontainerapps.io"));
-          outputs.put("configuration", configuration);
+          Map<String, Object> configuration = new HashMap<>((Map<String, Object>)
+              args.inputs.getOrDefault("configuration", Map.of()));
+          boolean secret = domain.equals(SECRET_CONFIGURATION);
+          configuration.put("ingress", Map.of("fqdn", args.name + "." + (secret ? DOMAIN : domain)));
+          outputs.put("configuration", secret ? Map.of(SIGNATURE, SECRET, "value", configuration) : configuration);
           yield "-app-id";
         }
         case "azure-native:keyvault:Vault" -> {

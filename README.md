@@ -488,7 +488,8 @@ running `pulumi up` again deploys a new image pushed with the same tag, as a new
 What an application has to do stays the same, but its image doesn't have to run outside a container. The stack has the
 outputs `url`, `resourceGroupName`, `containerAppName`, `keyVaultName` and `keyVaultUri`. The URL is that of the
 container app, `https://<name>.<the default domain of its environment>/`, which `urlEnvironment` is set to as well,
-without the slash at the end.
+without the slash at the end. It isn't secret, though the configuration of a container app with secrets is, where its
+ingress's host name is: the deployment checks that host name against the URL apart from it, and fails if they differ.
 
 **The region.** The container app and all of its resources above are in the region of the stack,
 `azure-native:location`, unless `containerAppLocation` is set to another one, such as `uksouth`, for a region short of
