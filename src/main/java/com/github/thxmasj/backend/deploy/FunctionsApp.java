@@ -285,7 +285,7 @@ public class FunctionsApp extends ComponentResource {
     var identity = new UserAssignedIdentity(name, UserAssignedIdentityArgs.builder()
         .resourceGroupName(group.name())
         .build(), child());
-    var vault = new SecretVault(name, group.name(), identity.principalId(), environmentArgs.secrets(), this);
+    var vault = new SecretVault(name, group.name(), null, identity.principalId(), environmentArgs.secrets(), this);
 
     // Database
 
@@ -462,7 +462,7 @@ public class FunctionsApp extends ComponentResource {
     Optional<String> provisionImage = Optional.ofNullable(db).map(FunctionsAppArgs.Database::provisionImage);
     this.diagram = Output.tuple(group.name(), vault.name(), appHostName, environment(appEnvironment), databaseId,
             virtualNetworkId)
-        .applyValue(t -> new DiagramModel.App(name, args.image(), t.t1, t.t2, t.t3, t.t4, t.t5, provisionImage,
+        .applyValue(t -> new DiagramModel.App(name, false, args.image(), t.t1, t.t2, t.t3, t.t4, t.t5, provisionImage,
             t.t6));
     Map<String, Output<?>> outputs = new LinkedHashMap<>();
     outputs.put("url", url);
@@ -661,7 +661,8 @@ public class FunctionsApp extends ComponentResource {
     return value.applyValue(v -> NameValuePairArgs.builder().name(name).value(v).build());
   }
 
-  private static Output<Map<String, String>> environment(Map<String, Output<String>> environment) {
+  /// The values of the environment, once they are all known
+  static Output<Map<String, String>> environment(Map<String, Output<String>> environment) {
     List<String> keys = List.copyOf(environment.keySet());
     return Output.all(keys.stream().map(environment::get).toList()).applyValue(values -> {
       Map<String, String> map = new LinkedHashMap<>();

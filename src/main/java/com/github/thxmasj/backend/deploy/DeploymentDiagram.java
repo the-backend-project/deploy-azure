@@ -41,12 +41,12 @@ import tools.jackson.databind.json.JsonMapper;
 /// A UML deployment diagram of what a Pulumi program's components create, drawn from the program rather than by hand,
 /// so that it can't drift from what is deployed. The program is run with the configuration of a stack under Pulumi's
 /// mocks, which create nothing and need neither Azure nor Docker: a [FunctionsApp] then neither inspects nor exports its
-/// image. The components, [FunctionsApp], [SqlDatabase], [VirtualNetwork], [EventHubs] and [EventHubsAccess], each
-/// tell what they create, and the diagram shows:
+/// image, and a [ContainerApp] doesn't pin its image. The components, [FunctionsApp], [ContainerApp], [SqlDatabase],
+/// [VirtualNetwork], [EventHubs] and [EventHubsAccess], each tell what they create, and the diagram shows:
 ///
-/// - **Nodes**: the function app of each application and its Key Vault, and, for an application with a database, the
-///   function apps provisioning its database and running its migrate admin process, each SQL server with its database, and each Event Hubs namespace with
-///   its event hubs. A database, network or namespace of another stack, which a program gives by its resource id, is
+/// - **Nodes**: the function app or container app of each application and its Key Vault, and, for an application with
+///   a database, the function apps provisioning its database and running its migrate admin process, each SQL server
+///   with its database, and each Event Hubs namespace with its event hubs. A database, network or namespace of another stack, which a program gives by its resource id, is
 ///   drawn too, and says so. Each is labelled with the name of its resource, as a Key Vault is with the one in the
 ///   stack output `keyVaultName`.
 /// - **Virtual networks**, each a boundary holding a boundary for each of its subnets, with the function apps
@@ -54,7 +54,8 @@ import tools.jackson.databind.json.JsonMapper;
 ///   of private endpoints. What isn't in a network, such as a Key Vault, is drawn outside it. The legend, rather than a
 ///   box, says which resources share a resource group, as a function app in a network is in a resource group other
 ///   than that of its network.
-/// - **Artifacts**: on each function app, its deployment package, named after the image it is built from.
+/// - **Artifacts**: on each function app, its deployment package, named after the image it is built from, and on each
+///   container app, the image it runs.
 /// - **Communication paths**: HTTPS from an application to each other one whose URL it is given in its environment,
 ///   TDS from each application with a database, from its provisioning and from its migrate admin process, to the SQL
 ///   server, or to its private endpoint, which leads on to the server, and Kafka to the Event Hubs namespace from each application with
@@ -69,12 +70,11 @@ import tools.jackson.databind.json.JsonMapper;
 ///
 /// Nodes that aren't resources of the program, such as the callers from outside Azure and the deploying machine, are
 /// the application's to add, with [#outside(String)]. Their paths reach the nodes of the diagram by their aliases: a
-/// function app's is the name of its application, with `_` for `-`, as in `identity_provider`, its Key Vault's that
-/// with `_vault` added, and the function apps provisioning its database and running its migrate admin process's that
-/// with `_provision` and `_migrate` added. An SQL
-/// server's, a virtual network's or a namespace's is the name of its component the same way, or, for one of another
-/// stack, its own name. A private endpoint's is that of its server with `_endpoint` added, and a subnet's that of its
-/// network with `_functions` or `_private_endpoints` added.
+/// function app's or container app's is the name of its application, with `_` for `-`, as in `identity_provider`, its
+/// Key Vault's that with `_vault` added, and the function apps provisioning its database and running its migrate admin
+/// process's that with `_provision` and `_migrate` added. An SQL server's, a virtual network's or a namespace's is the
+/// name of its component the same way, or, for one of another stack, its own name. A private endpoint's is that of its
+/// server with `_endpoint` added, and a subnet's that of its network with `_functions` or `_private_endpoints` added.
 ///
 /// A program draws its diagram in a mode of its own, beside the one Pulumi runs, as [Main] does:
 ///
@@ -91,7 +91,7 @@ public final class DeploymentDiagram {
   /// The icons, in the resources next to this class, by the names the PlantUML gives them in `azure/`
   private static final List<String> ICONS = List.of(
       "Function-Apps.svg", "Key-Vaults.svg", "SQL-Server.svg", "SQL-Database.svg", "Event-Hubs.svg",
-      "Virtual-Networks.svg", "Subnet.svg", "Private-Endpoints.svg");
+      "Virtual-Networks.svg", "Subnet.svg", "Private-Endpoints.svg", "Container-Apps-Environments.svg");
 
   /// The colours of the diagram in a dark theme, as the diagrams of the backend project's `diagram` library have
   /// them. PlantUML gives the colours in `style` attributes, which only `!important` overrides.
@@ -234,7 +234,16 @@ public final class DeploymentDiagram {
           .throwOnError();
       List<Resource> resources = result.resources();
       return new Model(
-          values(resources, FunctionsApp.class, FunctionsApp::diagram),
+          // In the order the program creates them, whichever they are
+          resources.stream()
+              .<Output<DiagramModel.App>>mapMulti((r, apps) -> {
+                if (r instanceof FunctionsApp app)
+                  apps.accept(app.diagram());
+                else if (r instanceof ContainerApp app)
+                  apps.accept(app.diagram());
+              })
+              .map(PulumiTest::extractValue)
+              .toList(),
           values(resources, SqlDatabase.class, SqlDatabase::diagram),
           values(resources, VirtualNetwork.class, VirtualNetwork::diagram),
           values(resources, EventHubs.class, EventHubs::diagram),
@@ -489,7 +498,10 @@ public final class DeploymentDiagram {
       out.append("  Microsoft Entra authentication only\nend note\n");
     }
 
-    out.append("\nlegend bottom\n").append(wrap(legend(!servers.isEmpty(), !namespaces.isEmpty(), !networks.isEmpty())))
+    boolean functions = model.apps().stream().anyMatch(app -> !app.containerApp());
+    boolean containers = model.apps().stream().anyMatch(DiagramModel.App::containerApp);
+    out.append("\nlegend bottom\n")
+        .append(wrap(legend(functions, containers, !servers.isEmpty(), !namespaces.isEmpty(), !networks.isEmpty())))
         .append("endlegend\n@enduml\n");
     return out.toString();
   }
@@ -508,9 +520,15 @@ public final class DeploymentDiagram {
   private record Namespace(String alias, String group, String name, List<String> eventHubs, boolean otherStack) {}
 
   /// Declares the function app of the application, and, if it has a database, those provisioning it and running its
-  /// migrate admin process
+  /// migrate admin process, or its container app
   private static void functionApps(StringBuilder out, DiagramModel.App app, String indent) {
     String alias = alias(app.name());
+    if (app.containerApp()) {
+      out.append(indent).append("node \"<img:azure/Container-Apps-Environments.svg{scale=2}>\\n**").append(app.name())
+          .append("**\\n----\\n<<artifact>> ").append(artifact(app.image())).append("\" <<container app>> as ")
+          .append(alias).append('\n');
+      return;
+    }
     out.append(indent).append("node \"<img:azure/Function-Apps.svg{scale=2}>\\n**").append(app.name())
         .append("**\\n----\\n<<artifact>> ").append(artifact(app.image())).append("\" <<function app>> as ")
         .append(alias).append('\n');
@@ -529,8 +547,13 @@ public final class DeploymentDiagram {
     return otherStack ? "\\n//of another stack//" : "";
   }
 
-  private static String legend(boolean tds, boolean kafka, boolean network) {
-    String paths = "HTTPS paths reach the URL of a function app" + (tds ? ", TDS paths the SQL server on port 1433" : "")
+  /// @param functions whether there are function apps
+  /// @param containers whether there are container apps
+  private static String legend(boolean functions, boolean containers, boolean tds, boolean kafka, boolean network) {
+    String apps = functions && containers ? "function apps or container app" : containers ? "container app"
+        : "function apps";
+    String paths = "HTTPS paths reach the URL of a " + (containers ? functions ? "function app or container app"
+        : "container app" : "function app") + (tds ? ", TDS paths the SQL server on port 1433" : "")
         + (kafka ? ", Kafka paths the Event Hubs namespace on port 9093" : "") + ".";
     String reach = network
         ? "A path leads from the node that connects. A function app in a subnet of a virtual network sends its "
@@ -540,14 +563,18 @@ public final class DeploymentDiagram {
     List<String> own = Stream.of(
             tds ? "SQL server" : null, network ? "virtual network" : null, kafka ? "Event Hubs namespace" : null)
         .filter(Objects::nonNull).toList();
-    String groups = " The function apps of an application and its Key Vault are in a resource group of their own"
+    String groups = " The " + apps + " of an application and its Key Vault are in a resource group of their own"
         + (own.isEmpty() ? "" : ", and so is each " + (own.size() == 1 ? own.getFirst()
             : String.join(", ", own.subList(0, own.size() - 1)) + " and " + own.getLast())) + ".";
-    return reach + paths + groups + " The artifact of a function app is the deployment package built from the image "
-        + "of its name, which the Functions host runs as a custom handler, with the secrets it reads from the Key Vault "
-        + "beside it" + (tds ? ", or, marked migrate, the package running the migrate admin process from the image, or "
-        + "the package provisioning the database, from the image of deploy-azure, which runs as the server's "
+    String functionArtifacts = !functions ? "" : " The artifact of a function app is the deployment package built from "
+        + "the image of its name, which the Functions host runs as a custom handler, with the secrets it reads from the "
+        + "Key Vault beside it" + (tds ? ", or, marked migrate, the package running the migrate admin process from the "
+        + "image, or the package provisioning the database, from the image of deploy-azure, which runs as the server's "
         + "administrator. The deploying machine calls these two, and is the only one let through to them" : "") + ".";
+    String containerArtifacts = !containers ? "" : " The artifact of a container app is the image of its name, which "
+        + "it runs as it is, in a Container Apps environment of its own, with the secrets it reads from the Key Vault "
+        + "beside it.";
+    return reach + paths + groups + functionArtifacts + containerArtifacts;
   }
 
   /// The text in lines of at most 120 characters
@@ -622,6 +649,17 @@ public final class DeploymentDiagram {
         case "azure-native:storage:StorageAccount" ->
             outputs.put("primaryEndpoints", Map.of("blob", "https://" + name + ".blob.core.windows.net/"));
         case "azure-native:applicationinsights:Component" -> outputs.put("connectionString", name);
+        case "azure-native:operationalinsights:Workspace" -> outputs.put("customerId", name);
+        case "azure-native:app:ManagedEnvironment" -> outputs.put("defaultDomain", name + ".azurecontainerapps.io");
+        case "azure-native:app:ContainerApp" -> {
+          // The host name of the container app is its name in the default domain of its environment, of the same name
+          String environment = String.valueOf(args.inputs.get("managedEnvironmentId"));
+          @SuppressWarnings("unchecked")
+          Map<String, Object> configuration = new HashMap<>((Map<String, Object>) args.inputs.get("configuration"));
+          configuration.put("ingress", Map.of("fqdn", name + "." + environment.substring(environment.lastIndexOf('/') + 1)
+              + ".azurecontainerapps.io"));
+          outputs.put("configuration", configuration);
+        }
         default -> {}
       }
       return CompletableFuture.completedFuture(ResourceResult.of(Optional.of(id), outputs));
@@ -636,6 +674,7 @@ public final class DeploymentDiagram {
           "objectId", "0",
           "clientId", "0",
           "fullyQualifiedDomainName", "server.database.windows.net",
+          "primarySharedKey", "0",
           "primaryConnectionString", "Endpoint=sb://namespace.servicebus.windows.net/"));
     }
 

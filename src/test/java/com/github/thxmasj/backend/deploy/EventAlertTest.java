@@ -106,6 +106,33 @@ public class EventAlertTest {
         assertThat(alert.query()).containsPattern("\\n {4}" + dimension + " = ");
   }
 
+  @Test
+  void theRulesOfAContainerAppAreOnTheConsoleLogsOfItsWorkspace() {
+    PulumiTest.withMocks(args -> {
+          registered.add(args);
+          return CompletableFuture.completedFuture(Mocks.ResourceResult.of(Optional.of(args.name + "-id"), args.inputs));
+        })
+        .runTest(_ -> EventAlert.createAll("demo", Output.of("group"), Output.of("workspace-id"),
+            EventAlert.Logs.CONTAINER_APPS, List.of(), 15, CustomResourceOptions.Empty))
+        .throwOnError();
+
+    for (EventAlert alert : EventAlert.values()) {
+      assertThat(rule(alert)).containsEntry("scopes", List.of("workspace-id"));
+      assertThat(condition(rule(alert))).containsEntry("query", alert.query(EventAlert.Logs.CONTAINER_APPS));
+    }
+  }
+
+  @Test
+  void theQueryOfContainerAppsReadsTheLineAndItsTimeFromTheConsoleLogs() {
+    assertThat(EventAlert.Warning.query(EventAlert.Logs.CONTAINER_APPS)).startsWith("""
+        union isfuzzy=true (datatable(TimeGenerated: datetime, Log_s: string)[]), ContainerAppConsoleLogs_CL
+        | project timestamp = TimeGenerated, message = Log_s
+        | where message startswith""");
+    assertThat(EventAlert.Warning.query()).isEqualTo(EventAlert.Warning.query(EventAlert.Logs.TRACES)).startsWith("""
+        traces
+        | where""");
+  }
+
   /// Creates the alerts of an application named demo, with mocks giving each resource its name and `-id` as its id
   private void createAll(List<String> emails, int frequency) {
     Mocks mocks = args -> {

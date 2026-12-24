@@ -3,9 +3,11 @@
 deploy-azure is a [Pulumi](https://www.pulumi.com) program written in Java, which deploys an application to
 [Azure Functions](https://learn.microsoft.com/azure/azure-functions/) on the Flex Consumption plan with a serverless
 Azure SQL database, or without a database. Both scale to zero: you pay for the function app only while it handles
-requests, and for the database's compute only while it has connections. Its component `FunctionsApp` is also a
-library, for a Pulumi program of your own (see [Using the component](#using-the-component)), and the components draw a
-deployment diagram of what a stack creates (see [The deployment diagram](#the-deployment-diagram)).
+requests, and for the database's compute only while it has connections. An application without a database may run on
+[Azure Container Apps](https://learn.microsoft.com/azure/container-apps/) instead, which runs its image as it is (see
+[Container Apps](#container-apps)). Its components `FunctionsApp` and `ContainerApp` are also a library, for a Pulumi
+program of your own (see [Using the component](#using-the-component)), and the components draw a deployment diagram of
+what a stack creates (see [The deployment diagram](#the-deployment-diagram)).
 
 Any application can be deployed that does what is described in
 [What an application has to do](#what-an-application-has-to-do): a container image serving HTTP, the environment
@@ -15,6 +17,9 @@ do, such as its hello world demo and the [identity provider](https://github.com/
 does that for an application without a database, and no more (see [Building and testing](#building-and-testing)).
 
 ## What is deployed
+
+This is what is deployed to Azure Functions, the default. What is deployed to Container Apps is described in
+[Container Apps](#container-apps).
 
 The application's resources are created in a resource group of their own. Those marked † are created only for an
 application with a database, which is configured with `database` (see [The database](#the-database)). Those marked ‡ may be shared by several applications, each deployed by a stack of its own, and are created by the stack
@@ -96,13 +101,16 @@ or dynamically against a C library which the image holds along with its dynamic 
 with glibc, and glibc copied in, as the apps of the backend project are, does. The application is run with the entry
 point and the image's `Cmd`, as `docker run` runs the image without arguments.
 
+On [Container Apps](#container-apps), the image runs as it is, in a container, so the executable doesn't have to run
+outside one. The image must be in a registry, which the container app pulls it from.
+
 ### The environment
 
 The deployment sets these environment variables:
 
 | Variable | Set to |
 |---|---|
-| `PORT` | The port to serve HTTP on. Set for the application, not the migrate admin process. |
+| `PORT` | The port to serve HTTP on. Set for the application, not the migrate admin process. On Container Apps, `8080`. |
 | `DATABASE_HOST` | The host name of the Azure SQL server |
 | `DATABASE_NAME` | The name of the database |
 | `DATABASE_SCHEMA` | `databaseSchema` of the configuration, which is required for an application with a database, so that applications sharing a database each keep to a schema of their own |
@@ -126,7 +134,7 @@ not need more, such as creating users or roles.
 ### The lines for monitoring
 
 The application writes its events for monitoring to stdout, one JSON object on a line of its own, which the Functions
-host collects as traces in Application Insights. The [alerts](#what-is-deployed) count the lines whose field `severity`
+host collects as traces in Application Insights, and Container Apps as console logs in a Log Analytics workspace. The [alerts](#what-is-deployed) count the lines whose field `severity`
 is `WARNING`, `ERROR` or `CRITICAL`, by `entityType` and `eventType`:
 
 | Field | Value |
@@ -175,7 +183,7 @@ The apps of the backend project write these lines with its `JsonLinesListener` (
 
 ## Regions
 
-The region is set with `azure-native:location`, and must support both of these:
+The region is set with `azure-native:location`, and must support these:
 
 - **Flex Consumption with the `custom` runtime.** `az functionapp list-flexconsumption-locations` lists the regions
   with Flex Consumption, and `az functionapp list-flexconsumption-runtimes --location <region> --runtime custom` shows
@@ -193,6 +201,14 @@ The region is set with `azure-native:location`, and must support both of these:
 
   `Available` means servers can be created. `Visible`, with a reason, means they can't, unless a support request of
   the type "Service and subscription limits" lifts the restriction.
+
+- **Capacity for new Container Apps environments**, for an application on [Container Apps](#container-apps). Azure
+  limits the capacity of a region as a whole, and when it is short the deployment fails when creating the environment,
+  with `ManagedEnvironmentCapacityHeavyUsageError`, or the environment never finishes being created. Microsoft gives no
+  time to retry after, and quota doesn't help (see [heavy usage](https://aka.ms/aca/heavyuse)). Environments which
+  already exist aren't affected. `swedencentral` has been short for months, on and off since 2026-10. Set
+  `containerAppLocation` to put the container app and its resources in another region, such as `uksouth` or
+  `francecentral`, while the rest of the stack stays in `azure-native:location`.
 
 As an example, a new subscription checked on 2026-11-13 could create servers in `swedencentral`, `germanywestcentral`
 and `francecentral`, but not in `northeurope`, `westeurope`, `norwayeast`, `uksouth` or `eastus2`. All of these have
@@ -424,6 +440,88 @@ sharing them, pay about $8 a month more than without. These are the pay-as-you-g
 `swedencentral` in December 2026, from the
 [Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices).
 
+## Container Apps
+
+Flex Consumption doesn't run container images, so the deployment builds a package from the file system of the image
+and runs its entry point outside a container. That suits the apps of the backend project, but not an application which
+
+- starts processes of its own, which get the host's dynamic loader and C library rather than the image's, or
+- is bound by CPU, as an instance of Flex Consumption has 1 vCPU at 2048 MB, or 2 at 4096 MB, and the instance memory
+  is billed whether the application needs it or not.
+
+With `hosting` set to `containerApps`, the stack deploys the application to
+[Azure Container Apps](https://learn.microsoft.com/azure/container-apps/) instead, which runs the image as it is, in a
+container, and scales to zero as Flex Consumption does:
+
+```shell
+pulumi config set hosting containerApps
+pulumi config set image ghcr.io/example/engine:1.0
+pulumi config set cpu 2
+```
+
+The stack then creates, in the resource group of the application:
+
+- **A Container Apps environment** with
+  [workload profiles](https://learn.microsoft.com/azure/container-apps/workload-profiles-overview), of which it has
+  only the Consumption profile, which has no base fee, and which logs what the container app writes to stdout to a Log
+  Analytics workspace.
+- **A container app**, named after the application, from the image, pulled from its registry by its digest. Its ingress
+  is external, HTTPS only, to the port `8080`, which the application is given in `PORT`. It scales by the number of
+  concurrent requests, 10 a replica, from no replicas to `maximumInstanceCount`. Each replica has `cpu` vCPUs, from 0.25
+  to 4 in steps of 0.25, and 2 GiB of memory for each, the one combination the Consumption profile has for a number of
+  vCPUs. `instanceMemory` isn't used.
+- **The user-assigned managed identity and the Key Vault**, as for a function app. The secrets of the container app
+  refer to the secrets of the vault, which it reads with the identity (see [Secrets](#secrets)), and the application
+  gets the tokens of the identity as on Azure Functions (see [Tokens in the application](#tokens-in-the-application)).
+- **The alert rules** on [the lines for monitoring](#the-lines-for-monitoring), on the console logs of the workspace,
+  `ContainerAppConsoleLogs_CL`, rather than the traces of Application Insights. The environment creates that table when
+  it first sends logs to the workspace, after the rules are created, and Azure Monitor rejects a rule whose query names
+  a table it can't find. So the rules read the table through `union isfuzzy=true` with an empty table of the columns
+  they use, which resolves without it.
+
+The image is given as for Azure Functions, but must be in a registry which the container app pulls it from without
+credentials, such as a public package of ghcr.io: an image which is only in the local Docker engine won't do, and
+private registries aren't supported yet. An image given by its digest is deployed as it is, without Docker. One given by
+a tag is pulled for `linux/amd64` by the deploying machine, which pins it by the digest the registry has for it, so that
+running `pulumi up` again deploys a new image pushed with the same tag, as a new revision.
+
+What an application has to do stays the same, but its image doesn't have to run outside a container. The stack has the
+outputs `url`, `resourceGroupName`, `containerAppName`, `keyVaultName` and `keyVaultUri`. The URL is that of the
+container app, `https://<name>.<the default domain of its environment>/`, which `urlEnvironment` is set to as well,
+without the slash at the end.
+
+**The region.** The container app and all of its resources above are in the region of the stack,
+`azure-native:location`, unless `containerAppLocation` is set to another one, such as `uksouth`, for a region short of
+capacity for new Container Apps environments (see [Regions](#regions)):
+
+```shell
+pulumi config set containerAppLocation uksouth
+```
+
+The rest of the stack, such as the function apps and Event Hubs of other applications, stays where it is. Their calls to
+the URL of the container app, and the container app's to them, cross the regions, which adds about 20–30 ms between
+`swedencentral` and `uksouth` or `francecentral`. Changing the region replaces the resources of the container app, its
+environment included, and gives the container app another URL, as the default domain of its environment changes.
+
+An application on Container Apps has no database, no Kafka triggers and no virtual network, and the deployment fails if
+`database`, `kafkaTriggers`, `virtualNetwork` or `virtualNetworkId` is set. Its own Kafka clients reach Event Hubs as on
+Azure Functions. The migrate admin process could run as a Container Apps job, and the environment be integrated with a
+subnet of its own, which is left for later.
+
+**The time of a request.** The ingress of Container Apps ends a request after 240 seconds, which can't be changed on the
+Consumption profile: [premium ingress](https://learn.microsoft.com/azure/container-apps/premium-ingress), with an idle
+timeout of up to 30 minutes, needs a dedicated workload profile, which is billed all the time. An application which
+answers more slowly than Azure Functions allows, whose front end ends a request after 230 seconds, isn't helped by
+Container Apps: it has to answer at once and let the caller ask for the result later.
+
+**What it costs.** A replica is billed by the second for its vCPUs and memory as long as it runs, not only while it
+serves requests, until the container app scales to zero after the cooldown, 300 seconds by default. A replica using
+under 0.01 vCPU and receiving under 1,000 bytes a second is billed at a lower idle rate. Each subscription has a monthly
+grant of 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests, about 50 hours of a replica with 1 vCPU and
+2 GiB. So an application which does nothing between requests costs about as much as on Flex Consumption, or less, but
+one which polls in the background, as the state machine does, may never count as idle. See
+[billing](https://learn.microsoft.com/azure/container-apps/billing).
+
 ## Kafka on Event Hubs
 
 An application using the Kafka transport of [transport-kafka](https://github.com/the-backend-project/transport-kafka)
@@ -498,6 +596,12 @@ group allow, so it needs no role on the vault. A new value is a new version of t
 which restarts the function app with it.
 
 The migrate admin process is given no secrets, as before.
+
+A [container app](#container-apps) refers to the same secrets with
+[secrets of its own in Key Vault](https://learn.microsoft.com/azure/container-apps/manage-secrets#reference-secret-from-key-vault),
+named after the variable in lower case with hyphens for underscores, as in `signing-keys`, which it reads with the
+user-assigned identity, and its environment variables refer to them. A new value is a new version of the secret, and
+so a new revision of the container app.
 
 The [status of the references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references#troubleshoot-key-vault-references)
 shows whether they resolved:
@@ -660,7 +764,8 @@ such as those with a trigger of a message broker, in `Functions`: `FunctionDefin
 `function.json`, and the settings of the extensions of the host they use. The app settings they refer to are set in the
 `secrets` of `Environment`, along with the application's own.
 
-Event Hubs is added by components of its own, which `Main` combines with `FunctionsApp`:
+Event Hubs is added by components of its own, which `Main` combines with `FunctionsApp`, or, without Kafka triggers,
+with `ContainerApp`:
 
 - `EventHubs` creates a namespace with event hubs. A program deploying several applications creates it once.
 - `EventHubsAccess` gives an application access to the namespace, by its `namespaceId()`: an authorization rule of its
@@ -680,6 +785,25 @@ var args = functionsAppArgs("ncpeh-portal")
     .build();
 ```
 
+The component `ContainerApp` deploys an application without a database to Container Apps (see
+[Container Apps](#container-apps)). It takes a name, which must also be that of a container app, at most 32 characters,
+and `ContainerAppArgs`, built with `ContainerAppArgs.containerAppArgs(image)`, whose groups `Environment` and `Alerts`
+are those of `FunctionsAppArgs`, and whose `Scale` has `cpu` and `maximumReplicaCount`, the `cpu` and
+`maximumInstanceCount` of the configuration. Its `location`, `containerAppLocation` in the configuration, is the region
+of the container app and all of its resources, by default that of the stack. Its `url()` may be given to other applications in their `outputs`:
+
+```java
+import static com.github.thxmasj.backend.deploy.ContainerAppArgs.Scale.scale;
+import static com.github.thxmasj.backend.deploy.ContainerAppArgs.containerAppArgs;
+
+var engine = new ContainerApp("engine", containerAppArgs("ghcr.io/example/engine@sha256:...")
+    .scale(scale().cpu(2).maximumReplicaCount(3))
+    .build(), ComponentResourceOptions.Empty);
+var api = new FunctionsApp("api", functionsAppArgs("ghcr.io/example/api@sha256:...")
+    .environment(environment().outputs(Map.of("ENGINE_URL", engine.url())))
+    .build(), ComponentResourceOptions.Empty);
+```
+
 `ProvisionDatabase` runs in Azure, from the image `provisionImage` of `Database`, which is by default the one published
 with the version of deploy-azure the program depends on (see [Provisioning in Azure](#provisioning-in-azure)). The
 deploying machine pulls it with Docker.
@@ -689,9 +813,9 @@ deploying machine pulls it with Docker.
 `DeploymentDiagram` draws a UML deployment diagram of what a stack's components create, from the program itself, so
 that it can't drift from what is deployed. It runs the program with the configuration of the stack under Pulumi's mocks,
 which create nothing: drawing needs neither Azure nor Docker, and `FunctionsApp` neither inspects nor exports its image
-then. It shows:
+then, nor does `ContainerApp` pin its image. It shows:
 
-- what the components create: the function app of each application and its Key Vault, and the function apps of its
+- what the components create: the function app or the container app of each application and its Key Vault, and the function apps of its
   provisioning and of its migrate admin process for an application with a database, the SQL server with its database, and the Event Hubs
   namespace with its event hubs. A database, network or namespace of another stack, given by its resource id, is shown
   too, and says so. Each is labelled with the name of its resource, as a Key Vault is with the one in the stack output
@@ -702,7 +826,8 @@ then. It shows:
   integrated with it, is drawn outside it. As a function app in a network is in the resource group of its application,
   not in that of the network, the resource groups aren't drawn as boxes: the legend says which resources share one.
 - on each function app, its deployment package, named after the image it is built from, and marked `migrate` for the
-  migrate admin process. That of provisioning is named after its image, `deploy-azure-provision`.
+  migrate admin process. That of provisioning is named after its image, `deploy-azure-provision`. On each container
+  app, the image it runs.
 - the communication paths: HTTPS from an application to each one whose URL is in its environment (`outputs` or
   `variables`, not `secrets`), TDS from each application with a database, from its provisioning and from its migrate
   admin process, to the SQL server, or to its private endpoint, for an application in its network, and from there on to the server, and Kafka to
@@ -727,7 +852,7 @@ java -jar target/deploy-azure.jar diagram docs/deployment.svg [<stack>]
 A program of your own draws its diagram the same way, from a mode of its own beside the one Pulumi runs. Nodes that
 aren't resources of the program, such as the callers from outside Azure and the deploying machine, are the
 application's to add, in PlantUML given to `outside`. Their paths reach the nodes of the diagram by their aliases: a
-function app's is its name with `_` for `-`, as in `identity_provider`, its Key Vault's that with `_vault` added, the
+function app's or a container app's is its name with `_` for `-`, as in `identity_provider`, its Key Vault's that with `_vault` added, the
 function apps of its provisioning and its migrate admin process's that with `_provision` and `_migrate` added, and an
 SQL server's, a network's or a
 namespace's the name of its component the same way, such as `hello_world_db`. A private endpoint's is that of its
@@ -865,8 +990,8 @@ backend libraries. When
 `DATABASE_AUTHENTICATION` is `ActiveDirectoryManagedIdentity`, the data source gets an access token callback of the
 SQL Server driver, which the driver asks for a token whenever it opens a connection. The callback fetches the tokens
 
-- from the endpoint Azure Functions and App Service give the application in `IDENTITY_ENDPOINT`, with the secret in
-  `IDENTITY_HEADER`, or else
+- from the endpoint Azure Functions, App Service and Container Apps give the application in `IDENTITY_ENDPOINT`, with
+  the secret in `IDENTITY_HEADER`, or else
 - from the Instance Metadata Service at `169.254.169.254`, which virtual machines and some container services have.
 
 `DATABASE_USER` selects the user-assigned identity by its client id, or is unset for the system-assigned one. A token is
@@ -900,7 +1025,8 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 
 | Key | Default | Description |
 |---|---|---|
-| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. |
+| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. On Container Apps, one in a registry which needs no login, by digest or by a tag, which is pinned by its digest. |
+| `hosting` | `functions` | Where the application runs: `functions`, Azure Functions on Flex Consumption, or `containerApps`, Azure Container Apps on the Consumption workload profile, without a database, Kafka triggers or virtual network. See [Container Apps](#container-apps). |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
 | `database` | `false` | Whether the application has a database, which the stack creates unless `databaseId` is set. See [The database](#the-database). With `false`, the settings of the database, from `migrateArgs` to `databaseId`, `deployerIp` and `provisionImage` are ignored. See [An application without a database](#an-application-without-a-database). |
 | `migrateArgs` | `["migrate"]` | Arguments to the image's entry point which run the migrate admin process |
@@ -917,8 +1043,10 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 | `databaseFreeLimitExhaustionBehavior` | `AutoPause` | What happens when a free database has used up its monthly allowance: `AutoPause`, which pauses it until the allowance is renewed at the start of the next month, or `BillOverUsage`, which keeps it running and bills what it uses beyond the allowance at the serverless price. A database switched to `BillOverUsage` can't be switched back. Only with `databaseUseFreeLimit`. |
 | `databaseMaxSize` | `0` | Maximum size of the database in GB, which its storage is billed by, or `0` for Azure's default, 32 GB |
 | `databaseId` | Created | Resource id of the database of another stack, its output `databaseId`, which the application shares. See [Sharing a database](#sharing-a-database). |
-| `instanceMemory` | `512` | Memory in MB of each instance of the function app: 512, 2048 or 4096 |
-| `maximumInstanceCount` | `10` | Maximum number of instances the function app scales out to |
+| `instanceMemory` | `512` | Memory in MB of each instance of the function app: 512, 2048 or 4096. Not used on Container Apps. |
+| `cpu` | `0.5` | vCPUs of each replica of the container app, from 0.25 to 4 in steps of 0.25, each with 2 GiB of memory. Used on Container Apps only. |
+| `containerAppLocation` | `azure-native:location` | Region of the container app and all of its resources, such as `uksouth`, where Azure is short of capacity for new Container Apps environments in the region of the stack. Used on Container Apps only. See [Container Apps](#container-apps). |
+| `maximumInstanceCount` | `10` | Maximum number of instances the function app, or replicas the container app, scales out to |
 | `alertEmails` | `[]` | Email addresses notified of the [alerts](https://the-backend-project.github.io/backend/monitoring/#alerts) on events of severity warning, error and critical. With none, the alerts are seen in Azure Monitor only. |
 | `alertFrequency` | `15` | Minutes between the evaluations of the alerts, e.g. 1, 5, 10 or 15, or `0` for no alerts. The frequent ones [cost](https://the-backend-project.github.io/backend/monitoring/#costs) more. |
 | `eventHubs` | `[]` | Event hubs, the Kafka topics, of an Event Hubs namespace which the stack creates and the application connects to. See [Kafka on Event Hubs](#kafka-on-event-hubs). |
@@ -956,6 +1084,16 @@ az monitor app-insights query \
   Application Insights, from the function app of the migrate admin process, whose name `az functionapp list
   --resource-group "$(pulumi stack output resourceGroupName)" --output table` lists, ending in `-migrate` and a random
   suffix. So is what provisioning did, from the function app ending in `-provision`.
+- On Container Apps, what the application writes to stdout is in the console logs of the workspace in its resource
+  group, and Container Apps' own events, such as a failure to pull the image, in its system logs:
+
+  ```shell
+  az monitor log-analytics query \
+    --workspace "$(az monitor log-analytics workspace list --resource-group "$(pulumi stack output resourceGroupName)" --query "[0].customerId" --output tsv)" \
+    --analytics-query "union ContainerAppConsoleLogs_CL, ContainerAppSystemLogs_CL | where TimeGenerated > ago(30m) | project TimeGenerated, Log_s | order by TimeGenerated asc" \
+    --output table
+  ```
+
 - The events of the application are among its lines, as JSON (see [The lines for monitoring](#the-lines-for-monitoring)).
   For the apps of the backend project, see [finding the events](https://the-backend-project.github.io/backend/monitoring/#finding-the-events).
   Every line is collected, as the deployment excludes traces from the sampling of the Functions host.
@@ -1021,6 +1159,16 @@ az monitor app-insights query \
   which needed a container registry, and, in a virtual network, a NAT gateway. The package, the function and the call
   are checked by the tests and locally, but not yet deployed: check after deploying an application with a database
   that the migration ran, and what it wrote.
+- **Container Apps hasn't been deployed yet.** The environment, the container app, its secrets and its alerts are
+  created as Azure's documentation describes them, and checked by the tests under Pulumi's mocks, but not yet deployed.
+  Check after deploying an application to Container Apps that it answers at its URL, that its secrets resolve, that it
+  gets tokens of its identity, and that its lines for monitoring reach `ContainerAppConsoleLogs_CL` and raise alerts.
+  A first deployment into a new workspace failed because the rules' query named that table before it existed; the
+  query now resolves without it, which is still to be seen in Azure, as is that the rules fire once it has rows.
+- **Container Apps takes no database, Kafka triggers or virtual network, and pulls public images only.** See
+  [Container Apps](#container-apps).
+- **A request to a container app ends after 240 seconds**, as one to a function app does after 230 seconds. See
+  [Container Apps](#container-apps).
 - **Event Hubs costs.** Unlike the rest of the deployment, an Event Hubs namespace of the Standard tier doesn't scale to
   zero: it has a fixed hourly price for its throughput unit, see
   [the pricing of Event Hubs](https://azure.microsoft.com/pricing/details/event-hubs/). The Basic tier, which is
@@ -1060,6 +1208,9 @@ builds the program and runs the tests. They check the deployment against
   [The lines for monitoring](#the-lines-for-monitoring).
 - `DeploymentDiagramTest` draws the deployment diagram of a program with several applications, and of the program of
   this repository, under Pulumi's mocks, and checks its nodes and paths.
+- `ContainerAppTest` creates a container app under Pulumi's mocks, and checks its environment, ingress, scaling,
+  environment variables, secrets and alerts. There is no local counterpart of `TestApplicationTest` for Container Apps,
+  which runs the image as it is, with nothing built from it.
 - `TestApplicationTest` deploys the test application in [`src/test/app`](src/test/app) locally, the way the deployment
   to Azure does: it builds the function package from the image and runs it with its launcher on the port the Functions
   host would give it. It checks that the application answers, and writes a line for monitoring. The test application is

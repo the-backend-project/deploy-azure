@@ -1,5 +1,5 @@
-# Deploys an application built with the state machine to Azure Functions with a serverless Azure SQL database. See
-# the README. Build the program before running Pulumi:
+# Deploys an application built with the state machine to Azure Functions with a serverless Azure SQL database, or to
+# Azure Container Apps without a database. See the README. Build the program before running Pulumi:
 #
 #   mvn package -DskipTests
 
@@ -12,7 +12,11 @@ runtime:
 config:
   image:
     type: string
-    description: Local container image of the application, built for linux/amd64
+    description: Container image of the application, built for linux/amd64, local or in a registry. For containerApps, in a registry it can be pulled from without credentials, by digest or by a tag, which is pinned by its digest.
+  hosting:
+    type: string
+    default: functions
+    description: Where the application runs, functions (Azure Functions on Flex Consumption) or containerApps (Azure Container Apps on the Consumption workload profile, without a database, Kafka triggers or virtual network)
   name:
     type: string
     default: ""
@@ -72,11 +76,19 @@ config:
   instanceMemory:
     type: integer
     default: 512
-    description: Memory in MB of each instance of the function app, 512, 2048 or 4096
+    description: Memory in MB of each instance of the function app, 512, 2048 or 4096. Not used for containerApps.
+  cpu:
+    type: string
+    default: "0.5"
+    description: vCPUs of each replica of the container app, 0.25 to 4 in steps of 0.25, each with 2 GiB of memory per vCPU. Only used for containerApps.
+  containerAppLocation:
+    type: string
+    default: ""
+    description: Region of the container app and its resources, e.g. uksouth, where Azure is short of capacity for new Container Apps environments in azure-native:location. Defaults to azure-native:location. Only used for containerApps.
   maximumInstanceCount:
     type: integer
     default: 10
-    description: Maximum number of instances the function app scales out to
+    description: Maximum number of instances the function app, or replicas the container app, scales out to
   alertEmails:
     type: array
     items:
