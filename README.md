@@ -13,7 +13,7 @@ Any application can be deployed that does what is described in
 [What an application has to do](#what-an-application-has-to-do): a container image serving HTTP, the environment
 variables it reads, a migrate admin process, and the lines it writes for monitoring. The
 [apps](https://the-backend-project.github.io/backend/apps/) of [the backend project](https://github.com/the-backend-project/backend)
-do, such as its hello world demo and identity provider. The tests of this repository deploy a test application which
+do, such as its hello world demo and the [identity provider](https://github.com/the-backend-project/identity-provider). The tests of this repository deploy a test application which
 does that for an application without a database, and no more (see [Building and testing](#building-and-testing)).
 
 ## What is deployed
@@ -267,9 +267,13 @@ deployed by running `pulumi up` again.
 
 ## Deploying the identity provider
 
-The [identity provider](https://the-backend-project.github.io/backend/identity-provider/) is deployed the same way, with its issuer set to the URL of
-the function app, and its signing keys and bootstrap client kept as secrets in the stack configuration. A release
-publishes its image as `ghcr.io/the-backend-project/identity-provider-api`, which is pinned by digest as above. With the
+The [identity provider](https://github.com/the-backend-project/identity-provider), in a repository of its own, is
+deployed the same way, with its issuer set to the URL of the function app, and its signing keys and bootstrap client
+kept as secrets in the stack configuration. A
+[release](https://github.com/the-backend-project/identity-provider/releases) of the identity provider publishes its
+image as `ghcr.io/the-backend-project/identity-provider-api`, which is pinned by digest as above: the summary of the
+release's run of its workflow
+[Release](https://github.com/the-backend-project/identity-provider/actions/workflows/release.yml) lists the digest. With the
 Pulumi program built as above, in a checkout of this repository:
 
 ```shell
@@ -295,17 +299,22 @@ curl -u "admin:$(pulumi config get --path secretEnvironment.BOOTSTRAP_CLIENT_SEC
   -d grant_type=client_credentials "$(pulumi stack output url)token"
 ```
 
-Other settings of the identity provider, such as `TOKEN_AUDIENCE` and `UPSTREAM_ISSUER`, are set in `environment`,
+Other [settings](https://github.com/the-backend-project/identity-provider/blob/main/docs/identity-provider.md#configuration)
+of the identity provider, such as `TOKEN_AUDIENCE` and `UPSTREAM_ISSUER`, are set in `environment`,
 secrets such as `UPSTREAM_CLIENT_SECRET` in `secretEnvironment`, and clients to import in `CLIENTS`, as the function app
 has no file for `CLIENTS_FILE`. The bootstrap client id is not secret, but is in
 `secretEnvironment` along with its secret, as the identity provider requires both or none, also when it migrates. To rotate the signing keys, set `SIGNING_KEYS` again and
 run `pulumi up`, which restarts the identity provider with the new keys.
 
-To build the image yourself instead, as for [the demo](#building-the-image-yourself), in a checkout of the backend
-project, set `image` to `identity-provider-api` above:
+To build the image yourself instead, as for [the demo](#building-the-image-yourself), in a checkout of
+[the identity provider](https://github.com/the-backend-project/identity-provider), set `image` to
+`identity-provider-api` above. Maven builds the jars first, as it gets the backend libraries from GitHub Packages with
+your token (see [Building](https://github.com/the-backend-project/identity-provider#building) in its README), and the
+image is built from them:
 
 ```shell
-docker build --platform linux/amd64 -f modules/apps/identity-provider/api/Dockerfile -t identity-provider-api .
+mvn package -DskipTests
+docker build --platform linux/amd64 -f api/Dockerfile -t identity-provider-api .
 ```
 
 ## Deploying another application
@@ -1000,7 +1009,7 @@ apps don't use it, as they are native images:
 - The token source is independent of the driver's Entra support, so other token sources can be added beside it.
 
 `ActiveDirectoryServicePrincipal` is the one mode which still uses `azure-identity`, on the JVM only, with the Maven
-profile `entra-id` of the identity provider. deploy-azure itself uses Pulumi's Azure Native provider and the Azure CLI,
+profile `entra-id` of the [identity provider](https://github.com/the-backend-project/identity-provider). deploy-azure itself uses Pulumi's Azure Native provider and the Azure CLI,
 not the Azure SDK, and runs on the JVM on the deploying machine only.
 
 ### Other cloud providers
