@@ -85,6 +85,7 @@ public final class Main {
           .scale(scale)
           .alerts(alerts)
           .location(optional(config, "containerAppLocation").orElse(null))
+          .registryCredentials(registryCredentials(config).orElse(null))
           .build(), ComponentResourceOptions.Empty);
       ctx.export("url", app.url());
       ctx.export("resourceGroupName", app.resourceGroupName());
@@ -94,6 +95,10 @@ public final class Main {
       return;
     }
 
+    if (registryCredentials(config).isPresent())
+      throw new IllegalArgumentException("A function app is built from the image on the deploying machine, which pulls"
+          + " it with the credentials of docker login, so leave out registryUsername and registryPassword, or set"
+          + " hosting to " + CONTAINER_APPS);
     var args = functionsAppArgs(image).workDirectory(Path.of("target", "azure", ctx.stackName()));
     Optional<Output<String>> virtualNetworkId = virtualNetworkId(ctx, config, name);
     virtualNetworkId.ifPresent(args::virtualNetworkId);
@@ -138,6 +143,20 @@ public final class Main {
     return optional(config, "image").orElseThrow(() ->
         new IllegalArgumentException("Set image, the image of the application, or imagePackage, its package in a"
             + " release"));
+  }
+
+  /// The credentials `registryUsername` and the secret `registryPassword` which a container app pulls its image with,
+  /// or none
+  private static Optional<ContainerAppArgs.RegistryCredentials> registryCredentials(Config config) {
+    Optional<String> username = optional(config, "registryUsername");
+    // Pulumi gives the program the value of a secret setting, which getSecret only marks secret
+    Optional<Output<String>> password = optional(config, "registryPassword").map(Output::ofSecret);
+    if (username.isEmpty() && password.isEmpty())
+      return Optional.empty();
+    if (username.isEmpty() || password.isEmpty())
+      throw new IllegalArgumentException("Set both registryUsername and registryPassword, the credentials of the"
+          + " registry of the image, or neither");
+    return Optional.of(new ContainerAppArgs.RegistryCredentials(username.get(), password.get()));
   }
 
   /// Fails for the settings a container app has nothing for: a database, Kafka triggers and a virtual network

@@ -14,6 +14,7 @@ import com.pulumi.azurenative.app.inputs.HttpScaleRuleArgs;
 import com.pulumi.azurenative.app.inputs.IngressArgs;
 import com.pulumi.azurenative.app.inputs.LogAnalyticsConfigurationArgs;
 import com.pulumi.azurenative.app.inputs.ManagedServiceIdentityArgs;
+import com.pulumi.azurenative.app.inputs.RegistryCredentialsArgs;
 import com.pulumi.azurenative.app.inputs.ScaleArgs;
 import com.pulumi.azurenative.app.inputs.ScaleRuleArgs;
 import com.pulumi.azurenative.app.inputs.SecretArgs;
@@ -47,8 +48,8 @@ import java.util.Optional;
 /// An application deployed to [Azure Container Apps](https://learn.microsoft.com/azure/container-apps/), on the
 /// Consumption workload profile, as an alternative to a [FunctionsApp] on Flex Consumption, for an application without a
 /// database. The container app runs the image as it is, in a container, pulled from its registry by its digest, see
-/// [ContainerAppArgs#image()], rather than a package built from its file system: processes the application starts get
-/// the image's own C library, and a replica may have up to 4 vCPUs. It scales to zero, as a function app does.
+/// [ContainerAppArgs#image()], with the credentials of [ContainerAppArgs#registryCredentials()] if they are given, rather
+/// than a package built from its file system: processes the application starts get the image's own C library, and a replica may have up to 4 vCPUs. It scales to zero, as a function app does.
 ///
 /// It is created with:
 ///
@@ -74,6 +75,9 @@ public class ContainerApp extends ComponentResource {
   static final String CONSUMPTION = "Consumption";
   /// Concurrent requests to a replica before another one is started, the default of Container Apps
   static final int CONCURRENT_REQUESTS = 10;
+  /// The name of the secret of the container app which keeps the password of the registry: with a dot, which the name
+  /// of the secret of an environment variable never has, see [#secretName(String)]
+  static final String REGISTRY_PASSWORD = "registry.password";
 
   private final Output<String> url;
   private final Output<String> resourceGroupName;
@@ -147,9 +151,14 @@ public class ContainerApp extends ComponentResource {
 
     // The secrets are kept in the vault, and the secrets of the container app refer to them, which the environment
     // variables refer to in turn
-    Output<Secrets> secrets = Output.tuple(vault.secretUris(), identity.id()).applyValue(t -> {
+    ContainerAppArgs.RegistryCredentials registryCredentials = args.registryCredentials();
+    Output<Optional<String>> registryPassword = registryCredentials == null
+        ? Output.of(Optional.empty())
+        : registryCredentials.password().applyValue(Optional::of);
+    Output<Secrets> secrets = Output.tuple(vault.secretUris(), identity.id(), registryPassword).applyValue(t -> {
       Map<String, String> variablesByName = new HashMap<>();
       List<SecretArgs> secretArgs = new ArrayList<>();
+      t.t3.ifPresent(password -> secretArgs.add(SecretArgs.builder().name(REGISTRY_PASSWORD).value(password).build()));
       List<EnvironmentVarArgs> secretVariables = new ArrayList<>();
       t.t1.forEach((variable, uri) -> {
         if (appEnvironment.containsKey(variable))
@@ -175,15 +184,23 @@ public class ContainerApp extends ComponentResource {
             .type(ManagedServiceIdentityType.UserAssigned)
             .userAssignedIdentities(identity.id().applyValue(List::of))
             .build())
-        .configuration(secrets.applyValue(s -> ConfigurationArgs.builder()
-            .activeRevisionsMode(ActiveRevisionsMode.Single)
-            .ingress(IngressArgs.builder()
-                .external(true)
-                .targetPort(PORT)
-                .allowInsecure(false)
-                .build())
-            .secrets(s.secrets())
-            .build()))
+        .configuration(secrets.applyValue(s -> {
+          var configuration = ConfigurationArgs.builder()
+              .activeRevisionsMode(ActiveRevisionsMode.Single)
+              .ingress(IngressArgs.builder()
+                  .external(true)
+                  .targetPort(PORT)
+                  .allowInsecure(false)
+                  .build())
+              .secrets(s.secrets());
+          if (registryCredentials != null)
+            configuration.registries(RegistryCredentialsArgs.builder()
+                .server(ContainerImage.registry(image))
+                .username(registryCredentials.username())
+                .passwordSecretRef(REGISTRY_PASSWORD)
+                .build());
+          return configuration.build();
+        }))
         .template(Output.tuple(Output.all(variables), secrets).applyValue(t -> TemplateArgs.builder()
             .containers(ContainerArgs.builder()
                 .name(name)

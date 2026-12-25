@@ -16,6 +16,7 @@ public class ContainerAppArgsTest {
     assertThat(args.alerts().frequency()).isEqualTo(15);
     assertThat(args.environment().variables()).isEmpty();
     assertThat(args.location()).isNull();
+    assertThat(args.registryCredentials()).isNull();
   }
 
   @Test

@@ -307,7 +307,7 @@ has no file for `CLIENTS_FILE`. The bootstrap client id is not secret, but is in
 run `pulumi up`, which restarts the identity provider with the new keys.
 
 To deploy a release by its version rather than by a digest, set `imagePackage` to `identity-provider-api` and
-`registry` to `the-backend-project` instead of `image`, and `release` to the version, or leave it out for the latest
+`registry` to `ghcr.io/the-backend-project` instead of `image`, and `release` to the version, or leave it out for the latest
 release (see [Deploying a release](#deploying-a-release)). The digest is looked up when `pulumi up` runs.
 
 To build the image yourself instead, as for [the demo](#building-the-image-yourself), in a checkout of
@@ -483,9 +483,22 @@ The stack then creates, in the resource group of the application:
   a table it can't find. So the rules read the table through `union isfuzzy=true` with an empty table of the columns
   they use, which resolves without it.
 
-The image is given as for Azure Functions, but must be in a registry which the container app pulls it from without
-credentials, such as a public package of ghcr.io: an image which is only in the local Docker engine won't do, and
-private registries aren't supported yet. An image given by its digest is deployed as it is, without Docker. One given by
+The image is given as for Azure Functions, but must be in a registry, any OCI registry, which the container app pulls it
+from: an image which is only in the local Docker engine won't do. From a public repository it is pulled without
+credentials. For a private one, set the user name and password the container app pulls it with, which are given to the
+container app for the registry of the image, the host of its reference, or `docker.io` for one without a host. The
+password is kept as a secret of the container app:
+
+```shell
+pulumi config set registryUsername <user>
+pulumi config set --secret registryPassword <password or token>
+```
+
+They are, for example, a GitHub user with a token that has `read:packages` for ghcr.io, a Docker Hub user with an access
+token, or, for an Azure Container Registry, a
+[token](https://learn.microsoft.com/azure/container-registry/container-registry-repository-scoped-permissions) or a
+service principal with `AcrPull`. The deploying machine pulls an image given by a tag itself, with the credentials of
+`docker login` for its registry, so log in there too. An image given by its digest is deployed as it is, without Docker. One given by
 a tag is pulled for `linux/amd64` by the deploying machine, which pins it by the digest the registry has for it, so that
 running `pulumi up` again deploys a new image pushed with the same tag, as a new revision.
 
@@ -664,7 +677,8 @@ identity of their own (see [The server administrator](#the-server-administrator)
 workflow and from a machine alike.
 
 A program that finds the images of a release with `Release` (see [Deploying a release](#deploying-a-release)) needs no
-lookup of its images in the workflow: on GitHub Actions the registry defaults to the owner of the repository.
+lookup of its images in the workflow, only the stack setting `registry`, such as `ghcr.io/<owner>` for the packages of
+the repository's owner. A private package needs `docker login` to the registry first in the workflow.
 
 To work with the same stacks from a machine, log in to the backend with the Azure CLI's login:
 
@@ -798,7 +812,10 @@ The component `ContainerApp` deploys an application without a database to Contai
 and `ContainerAppArgs`, built with `ContainerAppArgs.containerAppArgs(image)`, whose groups `Environment` and `Alerts`
 are those of `FunctionsAppArgs`, and whose `Scale` has `cpu` and `maximumReplicaCount`, the `cpu` and
 `maximumInstanceCount` of the configuration. Its `location`, `containerAppLocation` in the configuration, is the region
-of the container app and all of its resources, by default that of the stack. Its `url()` may be given to other applications in their `outputs`:
+of the container app and all of its resources, by default that of the stack. Its `registryCredentials`, a
+`RegistryCredentials` of a user name and a secret password, `registryUsername` and `registryPassword` in the
+configuration, are those the container app pulls the image from a private registry with. Its `url()` may be given to
+other applications in their `outputs`:
 
 ```java
 import static com.github.thxmasj.backend.deploy.ContainerAppArgs.Scale.scale;
@@ -828,22 +845,26 @@ var engine = new ContainerApp("engine", containerAppArgs(images.get("engineImage
 var api = new FunctionsApp("api", functionsAppArgs(images.get("apiImage")).build(), ComponentResourceOptions.Empty);
 ```
 
-The packages are in `ghcr.io/<owner>`, the owner from the stack setting `registry`, or else from the environment
-variable `GITHUB_REPOSITORY_OWNER`, which GitHub Actions sets, in lower case. The release is the tag of the stack setting
+The packages are in the OCI registry of the stack setting `registry`, which gives its host and the namespace of the
+packages, if there is one, such as `ghcr.io/the-backend-project`, `docker.io/example`, `example.azurecr.io` or
+`registry.example.com:5000/team`. It must begin with the host, which has a dot or a port, or is `localhost`, as Docker
+reads it. The release is the tag of the stack setting
 `release`, or, when it is empty, the highest version tag, `MAJOR.MINOR.PATCH`, that every package the program asks for
 has. Other tags, such as `main`, are ignored, and a release whose images haven't all been published, as when one of its
-jobs failed, is skipped rather than half-deployed. `resolve()` lists the tags with the registry API, which ghcr.io
-answers only with a token, even for a public package: it takes the credentials `docker login` stored for ghcr.io, in
-`~/.docker/config.json` or a credential helper, if there are any, and otherwise an anonymous token, which reads public
-packages only. A program run by `pulumi up` on a machine finds the same images as in a workflow.
+jobs failed, is skipped rather than half-deployed. `resolve()` lists the tags with the registry API, which most registries, ghcr.io and
+Docker Hub among them, answer only with a token, even for a public package: it takes the credentials `docker login`
+stored for the registry, in `~/.docker/config.json` or a credential helper, if there are any, and otherwise an
+anonymous token, which reads public packages only. A registry which asks for a user name and password instead gets
+those of `docker login`, and the identity token `az acr login` stores for an Azure Container Registry is exchanged for
+a token as Docker does. A program run by `pulumi up` on a machine finds the same images as in a workflow.
 
 An image whose setting is set in the stack configuration is taken as it is, such as an image that isn't of the release,
-or one built locally, and isn't looked up. Every other image is `ghcr.io/<owner>/<package>:<release>`, pinned by its
+or one built locally, and isn't looked up. Every other image is `<registry>/<package>:<release>`, pinned by its
 digest as a `ContainerApp` pins an image given by a tag, so that a function app and a container app deploy the same
 image, and a new image pushed with the same tag is deployed when `pulumi up` runs again. `resolve()` exports the release
 as the output `release`, if an image is of it, and each image as an output named after its setting, which a workflow
 can report from the stack outputs. In the [deployment diagram](#the-deployment-diagram) it looks nothing up: the image
-of a package is `ghcr.io/<owner>/<package>:<release>`, with `release` for a release that isn't set. A test of the
+of a package is `<registry>/<package>:<release>`, with `release` for a release that isn't set. A test of the
 program under Pulumi's mocks sets the image settings in its configuration, so that nothing is looked up or pulled.
 
 A program that reads its images from the stack configuration today moves to `Release` by adding each image with its
@@ -1071,10 +1092,12 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 
 | Key | Default | Description |
 |---|---|---|
-| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. On Container Apps, one in a registry which needs no login, by digest or by a tag, which is pinned by its digest. Required unless `imagePackage` is set, and used instead of it when both are. |
-| `imagePackage` | | Package of the application's image in a release published to `ghcr.io/<registry>`, such as `identity-provider-api`, deployed when `image` isn't set: the image of the release `release`, pinned by its digest. See [Deploying a release](#deploying-a-release). |
+| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. On Container Apps, one in a registry, by digest or by a tag, which is pinned by its digest, and which the container app pulls with `registryUsername` and `registryPassword` if they are set. Required unless `imagePackage` is set, and used instead of it when both are. |
+| `imagePackage` | | Package of the application's image in a release published to `registry`, such as `identity-provider-api`, deployed when `image` isn't set: the image of the release `release`, pinned by its digest. See [Deploying a release](#deploying-a-release). |
 | `release` | The latest | Tag of the release whose `imagePackage` is deployed. By default the highest version tag, `MAJOR.MINOR.PATCH`, of the package. |
-| `registry` | `GITHUB_REPOSITORY_OWNER` | Owner of the packages of the release in ghcr.io, such as `the-backend-project`, by default the environment variable `GITHUB_REPOSITORY_OWNER`, which GitHub Actions sets |
+| `registry` | | OCI registry of the packages of the release, with its host and the namespace of the packages, if any, such as `ghcr.io/the-backend-project`, `docker.io/example` or `example.azurecr.io`. Required with `imagePackage`. |
+| `registryUsername` | | User name the container app pulls the image from its registry with, along with `registryPassword`. Only for `containerApps`: a function app is built from the image on the deploying machine, which pulls it with the credentials of `docker login`. See [Container Apps](#container-apps). |
+| `registryPassword` | | Password or token of `registryUsername`, set with `--secret`, kept as a secret of the container app |
 | `hosting` | `functions` | Where the application runs: `functions`, Azure Functions on Flex Consumption, or `containerApps`, Azure Container Apps on the Consumption workload profile, without a database, Kafka triggers or virtual network. See [Container Apps](#container-apps). |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
 | `database` | `false` | Whether the application has a database, which the stack creates unless `databaseId` is set. See [The database](#the-database). With `false`, the settings of the database, from `migrateArgs` to `databaseId`, `deployerIp` and `provisionImage` are ignored. See [An application without a database](#an-application-without-a-database). |
