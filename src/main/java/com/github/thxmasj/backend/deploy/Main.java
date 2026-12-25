@@ -61,6 +61,12 @@ public final class Main {
       throw new IllegalArgumentException("hosting must be " + FUNCTIONS + " or " + CONTAINER_APPS + ", not " + hosting);
     if (hosting.equals(CONTAINER_APPS))
       checkContainerApps(config);
+    // Checked before any resource is registered or registry asked
+    Optional<ContainerAppArgs.RegistryCredentials> registryCredentials = registryCredentials(config);
+    if (hosting.equals(FUNCTIONS) && registryCredentials.isPresent())
+      throw new IllegalArgumentException("A function app is built from the image on the deploying machine, which pulls"
+          + " it with the credentials of docker login, so leave out registryUsername and registryPassword, or set"
+          + " hosting to " + CONTAINER_APPS);
     String image = image(ctx, config);
     Kafka kafka = kafka(ctx, config, name);
 
@@ -85,7 +91,7 @@ public final class Main {
           .scale(scale)
           .alerts(alerts)
           .location(optional(config, "containerAppLocation").orElse(null))
-          .registryCredentials(registryCredentials(config).orElse(null))
+          .registryCredentials(registryCredentials.orElse(null))
           .build(), ComponentResourceOptions.Empty);
       ctx.export("url", app.url());
       ctx.export("resourceGroupName", app.resourceGroupName());
@@ -95,10 +101,6 @@ public final class Main {
       return;
     }
 
-    if (registryCredentials(config).isPresent())
-      throw new IllegalArgumentException("A function app is built from the image on the deploying machine, which pulls"
-          + " it with the credentials of docker login, so leave out registryUsername and registryPassword, or set"
-          + " hosting to " + CONTAINER_APPS);
     var args = functionsAppArgs(image).workDirectory(Path.of("target", "azure", ctx.stackName()));
     Optional<Output<String>> virtualNetworkId = virtualNetworkId(ctx, config, name);
     virtualNetworkId.ifPresent(args::virtualNetworkId);

@@ -88,12 +88,13 @@ final class OciRegistry {
   }
 
   /// The URL of the registry API of a host: HTTPS, but HTTP on the loopback interface, as Docker allows, and Docker
-  /// Hub's API host for docker.io
+  /// Hub's API host for docker.io. Only `localhost` and the literal addresses of the loopback interface are taken for
+  /// it, not a name that merely begins with `127.`, so that credentials never go to another host without TLS.
   static URI base(String host) {
     if (host.equals(DOCKER_HUB) || host.equals("index.docker.io"))
       return URI.create("https://" + DOCKER_HUB_API);
     String name = host.replaceFirst(":\\d+$", "");
-    boolean loopback = name.equals("localhost") || name.startsWith("127.") || name.equals("[::1]");
+    boolean loopback = name.equals("localhost") || name.matches("127(\\.\\d{1,3}){3}") || name.equals("[::1]");
     return URI.create((loopback ? "http://" : "https://") + host);
   }
 

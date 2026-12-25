@@ -185,6 +185,8 @@ public class OciRegistryTest {
     assertThat(OciRegistry.base("example.azurecr.io")).isEqualTo(URI.create("https://example.azurecr.io"));
     assertThat(OciRegistry.base("localhost:5000")).isEqualTo(URI.create("http://localhost:5000"));
     assertThat(OciRegistry.base("127.0.0.1:5000")).isEqualTo(URI.create("http://127.0.0.1:5000"));
+    assertThat(OciRegistry.base("127.corp.example.com")).isEqualTo(URI.create("https://127.corp.example.com"));
+    assertThat(OciRegistry.base("127.0.0.1.nip.io")).isEqualTo(URI.create("https://127.0.0.1.nip.io"));
   }
 
   @Test
