@@ -61,6 +61,7 @@ public final class Main {
       throw new IllegalArgumentException("hosting must be " + FUNCTIONS + " or " + CONTAINER_APPS + ", not " + hosting);
     if (hosting.equals(CONTAINER_APPS))
       checkContainerApps(config);
+    String image = image(ctx, config);
     Kafka kafka = kafka(ctx, config, name);
 
     var environment = environment().secrets(merge(
@@ -79,7 +80,7 @@ public final class Main {
       var scale = ContainerAppArgs.Scale.scale();
       config.getDouble("cpu").ifPresent(scale::cpu);
       config.getInteger("maximumInstanceCount").ifPresent(scale::maximumReplicaCount);
-      var app = new ContainerApp(name, containerAppArgs(config.require("image"))
+      var app = new ContainerApp(name, containerAppArgs(image)
           .environment(environment)
           .scale(scale)
           .alerts(alerts)
@@ -93,7 +94,7 @@ public final class Main {
       return;
     }
 
-    var args = functionsAppArgs(config.require("image")).workDirectory(Path.of("target", "azure", ctx.stackName()));
+    var args = functionsAppArgs(image).workDirectory(Path.of("target", "azure", ctx.stackName()));
     Optional<Output<String>> virtualNetworkId = virtualNetworkId(ctx, config, name);
     virtualNetworkId.ifPresent(args::virtualNetworkId);
     args.environment(environment);
@@ -127,6 +128,16 @@ public final class Main {
     app.databaseName().ifPresent(database -> ctx.export("databaseName", database));
     ctx.export("keyVaultName", app.keyVaultName());
     ctx.export("keyVaultUri", app.keyVaultUri());
+  }
+
+  /// The image `image`, or else the package `imagePackage` of the release, see [Release]
+  private static String image(Context ctx, Config config) {
+    Optional<String> imagePackage = optional(config, "imagePackage");
+    if (imagePackage.isPresent())
+      return Release.of(ctx).image("image", imagePackage.get()).resolve().get("image");
+    return optional(config, "image").orElseThrow(() ->
+        new IllegalArgumentException("Set image, the image of the application, or imagePackage, its package in a"
+            + " release"));
   }
 
   /// Fails for the settings a container app has nothing for: a database, Kafka triggers and a virtual network

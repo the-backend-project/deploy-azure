@@ -306,6 +306,10 @@ has no file for `CLIENTS_FILE`. The bootstrap client id is not secret, but is in
 `secretEnvironment` along with its secret, as the identity provider requires both or none, also when it migrates. To rotate the signing keys, set `SIGNING_KEYS` again and
 run `pulumi up`, which restarts the identity provider with the new keys.
 
+To deploy a release by its version rather than by a digest, set `imagePackage` to `identity-provider-api` and
+`registry` to `the-backend-project` instead of `image`, and `release` to the version, or leave it out for the latest
+release (see [Deploying a release](#deploying-a-release)). The digest is looked up when `pulumi up` runs.
+
 To build the image yourself instead, as for [the demo](#building-the-image-yourself), in a checkout of
 [the identity provider](https://github.com/the-backend-project/identity-provider), set `image` to
 `identity-provider-api` above. Maven builds the jars first, as it gets the backend libraries from GitHub Packages with
@@ -659,6 +663,9 @@ setting has changed since. The service principal doesn't log in to the databases
 identity of their own (see [The server administrator](#the-server-administrator)), so a stack may be deployed from the
 workflow and from a machine alike.
 
+A program that finds the images of a release with `Release` (see [Deploying a release](#deploying-a-release)) needs no
+lookup of its images in the workflow: on GitHub Actions the registry defaults to the owner of the repository.
+
 To work with the same stacks from a machine, log in to the backend with the Azure CLI's login:
 
 ```shell
@@ -805,6 +812,44 @@ var api = new FunctionsApp("api", functionsAppArgs("ghcr.io/example/api@sha256:.
     .build(), ComponentResourceOptions.Empty);
 ```
 
+### Deploying a release
+
+A program finds the images of a release of the application itself with `Release`, from the registry the release
+published them to, rather than being given each image by its digest. Each image is named by a setting of the stack
+configuration and by its package in the release:
+
+```java
+var images = Release.of(ctx)
+    .image("apiImage", "kibitzer-api")
+    .image("engineImage", "kibitzer-engine")
+    .resolve();
+var engine = new ContainerApp("engine", containerAppArgs(images.get("engineImage")).build(),
+    ComponentResourceOptions.Empty);
+var api = new FunctionsApp("api", functionsAppArgs(images.get("apiImage")).build(), ComponentResourceOptions.Empty);
+```
+
+The packages are in `ghcr.io/<owner>`, the owner from the stack setting `registry`, or else from the environment
+variable `GITHUB_REPOSITORY_OWNER`, which GitHub Actions sets, in lower case. The release is the tag of the stack setting
+`release`, or, when it is empty, the highest version tag, `MAJOR.MINOR.PATCH`, that every package the program asks for
+has. Other tags, such as `main`, are ignored, and a release whose images haven't all been published, as when one of its
+jobs failed, is skipped rather than half-deployed. `resolve()` lists the tags with the registry API, which ghcr.io
+answers only with a token, even for a public package: it takes the credentials `docker login` stored for ghcr.io, in
+`~/.docker/config.json` or a credential helper, if there are any, and otherwise an anonymous token, which reads public
+packages only. A program run by `pulumi up` on a machine finds the same images as in a workflow.
+
+An image whose setting is set in the stack configuration is taken as it is, such as an image that isn't of the release,
+or one built locally, and isn't looked up. Every other image is `ghcr.io/<owner>/<package>:<release>`, pinned by its
+digest as a `ContainerApp` pins an image given by a tag, so that a function app and a container app deploy the same
+image, and a new image pushed with the same tag is deployed when `pulumi up` runs again. `resolve()` exports the release
+as the output `release`, if an image is of it, and each image as an output named after its setting, which a workflow
+can report from the stack outputs. In the [deployment diagram](#the-deployment-diagram) it looks nothing up: the image
+of a package is `ghcr.io/<owner>/<package>:<release>`, with `release` for a release that isn't set. A test of the
+program under Pulumi's mocks sets the image settings in its configuration, so that nothing is looked up or pulled.
+
+A program that reads its images from the stack configuration today moves to `Release` by adding each image with its
+setting and package, and removing the image settings from the stack configuration, or keeping one to deploy an image
+other than the release's. The program of this repository does the same for the setting `imagePackage`.
+
 `ProvisionDatabase` runs in Azure, from the image `provisionImage` of `Database`, which is by default the one published
 with the version of deploy-azure the program depends on (see [Provisioning in Azure](#provisioning-in-azure)). The
 deploying machine pulls it with Docker.
@@ -814,7 +859,7 @@ deploying machine pulls it with Docker.
 `DeploymentDiagram` draws a UML deployment diagram of what a stack's components create, from the program itself, so
 that it can't drift from what is deployed. It runs the program with the configuration of the stack under Pulumi's mocks,
 which create nothing: drawing needs neither Azure nor Docker, and `FunctionsApp` neither inspects nor exports its image
-then, nor does `ContainerApp` pin its image. It shows:
+then, nor does `ContainerApp` pin its image, nor `Release` look up the images of a release. It shows:
 
 - what the components create: the function app or the container app of each application and its Key Vault, and the function apps of its
   provisioning and of its migrate admin process for an application with a database, the SQL server with its database, and the Event Hubs
@@ -1026,7 +1071,10 @@ could use `ManagedIdentityTokens` for another resource. deploy-azure only deploy
 
 | Key | Default | Description |
 |---|---|---|
-| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. On Container Apps, one in a registry which needs no login, by digest or by a tag, which is pinned by its digest. |
+| `image` | | Container image of the application, for `linux/amd64`: a local one, or one in a registry, such as `ghcr.io/the-backend-project/hello-world-api@sha256:<digest>`, which is pulled for `linux/amd64` if it isn't in the local Docker engine. Log in to a private registry with `docker login` first. On Container Apps, one in a registry which needs no login, by digest or by a tag, which is pinned by its digest. Required unless `imagePackage` is set, and used instead of it when both are. |
+| `imagePackage` | | Package of the application's image in a release published to `ghcr.io/<registry>`, such as `identity-provider-api`, deployed when `image` isn't set: the image of the release `release`, pinned by its digest. See [Deploying a release](#deploying-a-release). |
+| `release` | The latest | Tag of the release whose `imagePackage` is deployed. By default the highest version tag, `MAJOR.MINOR.PATCH`, of the package. |
+| `registry` | `GITHUB_REPOSITORY_OWNER` | Owner of the packages of the release in ghcr.io, such as `the-backend-project`, by default the environment variable `GITHUB_REPOSITORY_OWNER`, which GitHub Actions sets |
 | `hosting` | `functions` | Where the application runs: `functions`, Azure Functions on Flex Consumption, or `containerApps`, Azure Container Apps on the Consumption workload profile, without a database, Kafka triggers or virtual network. See [Container Apps](#container-apps). |
 | `name` | Stack name | Name of the application, used to name its resources. Lower case letters, digits and hyphens. |
 | `database` | `false` | Whether the application has a database, which the stack creates unless `databaseId` is set. See [The database](#the-database). With `false`, the settings of the database, from `migrateArgs` to `databaseId`, `deployerIp` and `provisionImage` are ignored. See [An application without a database](#an-application-without-a-database). |

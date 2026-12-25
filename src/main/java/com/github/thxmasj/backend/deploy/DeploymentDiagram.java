@@ -41,7 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
 /// A UML deployment diagram of what a Pulumi program's components create, drawn from the program rather than by hand,
 /// so that it can't drift from what is deployed. The program is run with the configuration of a stack under Pulumi's
 /// mocks, which create nothing and need neither Azure nor Docker: a [FunctionsApp] then neither inspects nor exports its
-/// image, and a [ContainerApp] doesn't pin its image. The components, [FunctionsApp], [ContainerApp], [SqlDatabase],
+/// image, a [ContainerApp] doesn't pin its image, and a [Release] doesn't look up its images. The components, [FunctionsApp], [ContainerApp], [SqlDatabase],
 /// [VirtualNetwork], [EventHubs] and [EventHubsAccess], each tell what they create, and the diagram shows:
 ///
 /// - **Nodes**: the function app or container app of each application and its Key Vault, and, for an application with
