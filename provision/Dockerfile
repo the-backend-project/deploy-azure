@@ -1,25 +1,26 @@
 # Builds the image of the provisioning of the database, ProvisionDatabase as a native executable linked with glibc, in
 # an image from scratch, as the apps of the backend project are built. The deployment runs it in a function app of its
 # own, as a custom handler, see ProvisionDatabase. A release publishes it, see .github/workflows/maven-deploy.yml. Build
-# from the repository root:
+# from the repository root, after copying mssql-jdbc into target/provision with Maven:
 #
+#   mvn -B dependency:copy@provision-database
 #   docker build --platform linux/amd64 -f provision/Dockerfile -t deploy-azure-provision .
 #
-# ProvisionDatabase is compiled alone, against mssql-jdbc at the version of pom.xml, verified against its checksum in
-# .mvn/checksums, rather than by Maven, which would download all of Pulumi.
+# ProvisionDatabase is compiled alone, against mssql-jdbc at the version of pom.xml, rather than by Maven, which would
+# download all of Pulumi. Maven copies the jar from its repository, which CI restores from its cache, and verifies it
+# against its checksum in .mvn/checksums, which the build checks again, rather than downloading it from Maven Central.
 
 # GraalVM Community 25 (multi-arch index digest), as the hello world demo of the backend project is built with
 FROM ghcr.io/graalvm/native-image-community:25i5-25.0.5.0.3-ol10@sha256:2800b5bd11cbb9bf11c92591d05ea37d9a735522bdc0e86827302d998843ad79 AS build
 
 WORKDIR /src
-COPY pom.xml .mvn/checksums/checksums.sha256 ./
+COPY pom.xml .mvn/checksums/checksums.sha256 target/provision/mssql-jdbc.jar ./
 RUN version=$(grep -A1 '<artifactId>mssql-jdbc</artifactId>' pom.xml | sed -n 's|.*<version>\(.*\)</version>.*|\1|p' | head -1) \
  && test -n "$version" \
  && jar=com/microsoft/sqlserver/mssql-jdbc/$version/mssql-jdbc-$version.jar \
- && mkdir -p "$(dirname "$jar")" \
- && curl -fsSL -o "$jar" "https://repo.maven.apache.org/maven2/$jar" \
- && grep "  $jar\$" checksums.sha256 | sha256sum -c - \
- && mv "$jar" mssql-jdbc.jar
+ && checksum=$(grep "  $jar\$" checksums.sha256 | cut -d' ' -f1) \
+ && test -n "$checksum" \
+ && echo "$checksum  mssql-jdbc.jar" | sha256sum -c -
 COPY src/main/java/com/github/thxmasj/backend/deploy/ProvisionDatabase.java .
 COPY provision/reachability-metadata.json classes/META-INF/native-image/com.github.thxmasj.backend.deploy/provision/
 RUN javac -cp mssql-jdbc.jar -d classes ProvisionDatabase.java
