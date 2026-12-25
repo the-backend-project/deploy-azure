@@ -13,11 +13,11 @@ config:
   image:
     type: string
     default: ""
-    description: Container image of the application, built for linux/amd64, local or in a registry. For containerApps, in a registry it can be pulled from without credentials, by digest or by a tag, which is pinned by its digest. Required unless imagePackage is set, and used instead of it when both are.
+    description: Container image of the application, built for linux/amd64, local or in a registry. For containerApps, in a registry, which it is pulled from with registryUsername and registryPassword if they are set, by digest or by a tag, which is pinned by its digest. Required unless imagePackage is set, and used instead of it when both are.
   imagePackage:
     type: string
     default: ""
-    description: Package of the application's image in a release published to ghcr.io/<registry>, pinned by its digest, used when image isn't set
+    description: Package of the application's image in a release published to the registry registry, pinned by its digest, used when image isn't set
   release:
     type: string
     default: ""
@@ -25,7 +25,11 @@ config:
   registry:
     type: string
     default: ""
-    description: Owner of the packages of the release in ghcr.io. By default the environment variable GITHUB_REPOSITORY_OWNER.
+    description: OCI registry of the packages of the release, with its host and the namespace of the packages, if any, e.g. ghcr.io/the-backend-project, docker.io/example or example.azurecr.io. Required with imagePackage.
+  registryUsername:
+    type: string
+    default: ""
+    description: User name the container app pulls the image from its registry with, along with the secret registryPassword, which is set with pulumi config set --secret. Only used for containerApps; a function app is built from the image on the deploying machine, which pulls it with the credentials of docker login.
   hosting:
     type: string
     default: functions
