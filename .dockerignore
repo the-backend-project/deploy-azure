@@ -6,3 +6,5 @@
 !.mvn/checksums/checksums.sha256
 !src/main/java/com/github/thxmasj/backend/deploy/ProvisionDatabase.java
 !provision/reachability-metadata.json
+# Copied from the Maven repository with mvn dependency:copy@provision-database
+!target/provision/mssql-jdbc.jar

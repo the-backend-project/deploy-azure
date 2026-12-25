@@ -1309,9 +1309,11 @@ provider of the backend project as described above, and check that they answer.
 
 A deployment from this repository takes the image provisioning the database last published from `main`, unless
 `provisionImage` names another one. After a change to `ProvisionDatabase` or `provision/Dockerfile`, build the image
-and deploy with it, before the change is on `main`:
+and deploy with it, before the change is on `main`. The image is built with the `mssql-jdbc` that Maven copies from its
+repository into `target/provision`, verified against its checksum, rather than one downloaded in `docker build`:
 
 ```shell
+mvn -B dependency:copy@provision-database
 docker build --platform linux/amd64 -f provision/Dockerfile -t deploy-azure-provision .
 pulumi config set provisionImage deploy-azure-provision
 ```

@@ -177,6 +177,27 @@
               <outputDirectory>${project.build.directory}/lib</outputDirectory>
             </configuration>
           </execution>
+          <execution>
+            <!-- mssql-jdbc for the image provisioning the database, provision/Dockerfile, which copies it from
+                 target/provision rather than downloading it, so that it comes from the Maven repository and is verified
+                 like every other dependency. Bound to no phase: run it before docker build, with
+                 mvn dependency:copy@provision-database. -->
+            <id>provision-database</id>
+            <phase>none</phase>
+            <goals>
+              <goal>copy</goal>
+            </goals>
+            <configuration>
+              <artifactItems>
+                <artifactItem>
+                  <groupId>com.microsoft.sqlserver</groupId>
+                  <artifactId>mssql-jdbc</artifactId>
+                  <destFileName>mssql-jdbc.jar</destFileName>
+                </artifactItem>
+              </artifactItems>
+              <outputDirectory>${project.build.directory}/provision</outputDirectory>
+            </configuration>
+          </execution>
         </executions>
       </plugin>
     </plugins>
