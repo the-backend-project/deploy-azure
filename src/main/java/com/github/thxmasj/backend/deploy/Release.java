@@ -8,6 +8,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -103,7 +104,10 @@ public final class Release {
     });
     Optional<String> release = Optional.empty();
     if (!fromRelease.isEmpty()) {
-      Optional<String> namespace = settings.apply("registry").map(r -> r.strip().replaceFirst("/+$", ""));
+      // The names of repositories are in lower case, and so are hosts as Docker gives them, as in ghcr.io/<owner> for
+      // an owner with capitals
+      Optional<String> namespace = settings.apply("registry")
+          .map(r -> r.strip().replaceFirst("/+$", "").toLowerCase(Locale.ROOT));
       List<String> repositories = fromRelease.stream()
           // The diagram shows the package without a registry when it isn't set
           .map(setting -> namespace.map(n -> n + "/").orElse("") + packages.get(setting))
@@ -117,6 +121,9 @@ public final class Release {
               + " ghcr.io/<owner>, to find " + String.join(", ", packages(fromRelease)) + ", or set "
               + String.join(", ", fromRelease) + " to the image itself");
         String host = namespace.get().split("/", 2)[0];
+        if (namespace.get().contains("://"))
+          throw new IllegalArgumentException("registry is given without a scheme, as in "
+              + namespace.get().substring(namespace.get().indexOf("://") + 3) + ", not " + namespace.get());
         if (!OciRegistry.isHost(host))
           throw new IllegalArgumentException("registry must begin with the host of the registry, such as ghcr.io/"
               + namespace.get() + " or docker.io/" + namespace.get() + ", not " + namespace.get());

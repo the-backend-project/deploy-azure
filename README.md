@@ -848,7 +848,8 @@ var api = new FunctionsApp("api", functionsAppArgs(images.get("apiImage")).build
 The packages are in the OCI registry of the stack setting `registry`, which gives its host and the namespace of the
 packages, if there is one, such as `ghcr.io/the-backend-project`, `docker.io/example`, `example.azurecr.io` or
 `registry.example.com:5000/team`. It must begin with the host, which has a dot or a port, or is `localhost`, as Docker
-reads it. The release is the tag of the stack setting
+reads it, without a scheme such as `https://`. It is taken in lower case, as repositories are named, so
+`ghcr.io/${{ github.repository_owner }}` does for an owner with capitals. The release is the tag of the stack setting
 `release`, or, when it is empty, the highest version tag, `MAJOR.MINOR.PATCH`, that every package the program asks for
 has. Other tags, such as `main`, are ignored, and a release whose images haven't all been published, as when one of its
 jobs failed, is skipped rather than half-deployed. `resolve()` lists the tags with the registry API, which most registries, ghcr.io and

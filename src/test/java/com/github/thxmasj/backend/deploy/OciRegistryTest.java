@@ -170,6 +170,10 @@ public class OciRegistryTest {
     assertThat(OciRegistry.isHost("registry:5000")).isTrue();
     assertThat(OciRegistry.isHost("localhost")).isTrue();
     assertThat(OciRegistry.isHost("the-backend-project")).isFalse();
+    assertThat(OciRegistry.isHost("https:")).isFalse();
+    assertThat(OciRegistry.isHost("registry:http")).isFalse();
+    assertThatThrownBy(() -> OciRegistry.tagsOf("https://ghcr.io/owner/app"))
+        .hasMessageContaining("doesn't begin with the host of its registry");
     assertThatThrownBy(() -> OciRegistry.tagsOf("the-backend-project/app"))
         .hasMessageContaining("doesn't begin with the host of its registry");
   }

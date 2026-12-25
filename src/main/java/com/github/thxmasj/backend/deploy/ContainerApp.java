@@ -152,13 +152,13 @@ public class ContainerApp extends ComponentResource {
     // The secrets are kept in the vault, and the secrets of the container app refer to them, which the environment
     // variables refer to in turn
     ContainerAppArgs.RegistryCredentials registryCredentials = args.registryCredentials();
-    Output<Optional<String>> registryPassword = registryCredentials == null
-        ? Output.of(Optional.empty())
-        : registryCredentials.password().applyValue(Optional::of);
-    Output<Secrets> secrets = Output.tuple(vault.secretUris(), identity.id(), registryPassword).applyValue(t -> {
+    Output<Secrets> secrets = Output.tuple(vault.secretUris(), identity.id()).applyValue(t -> {
       Map<String, String> variablesByName = new HashMap<>();
       List<SecretArgs> secretArgs = new ArrayList<>();
-      t.t3.ifPresent(password -> secretArgs.add(SecretArgs.builder().name(REGISTRY_PASSWORD).value(password).build()));
+      // The password is given as the output it is, rather than resolved here, so that only it is secret, and the
+      // configuration and the template of the container app, which the secrets go into, still show in a preview
+      if (registryCredentials != null)
+        secretArgs.add(SecretArgs.builder().name(REGISTRY_PASSWORD).value(registryCredentials.password()).build());
       List<EnvironmentVarArgs> secretVariables = new ArrayList<>();
       t.t1.forEach((variable, uri) -> {
         if (appEnvironment.containsKey(variable))

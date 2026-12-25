@@ -81,9 +81,10 @@ final class OciRegistry {
   }
 
   /// Whether the first part of a reference is the host of a registry, as Docker tells: it has a dot or a port, or is
-  /// `localhost`
+  /// `localhost`. A colon is only that of a port, followed by its digits, so that a URL, such as
+  /// `https://ghcr.io/owner`, isn't taken for a reference to a registry.
   static boolean isHost(String part) {
-    return part.contains(".") || part.contains(":") || part.equals("localhost");
+    return part.matches("[^:]+(:\\d+)?") && (part.contains(".") || part.contains(":") || part.equals("localhost"));
   }
 
   /// The URL of the registry API of a host: HTTPS, but HTTP on the loopback interface, as Docker allows, and Docker

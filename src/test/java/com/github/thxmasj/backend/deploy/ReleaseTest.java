@@ -124,6 +124,21 @@ public class ReleaseTest {
   }
 
   @Test
+  void theRegistryIsGivenWithoutAScheme() {
+    settings.put("registry", "https://example.azurecr.io");
+    assertThatThrownBy(() -> resolve(release().image("image", "app")))
+        .hasMessageContaining("registry is given without a scheme, as in example.azurecr.io");
+  }
+
+  @Test
+  void theRegistryIsInLowerCase() {
+    settings.put("registry", "GHCR.io/Example-Org");
+    tags.put("ghcr.io/example-org/app", List.of("1.0.0"));
+    assertThat(resolve(release().image("image", "app")).get("image"))
+        .isEqualTo("ghcr.io/example-org/app@sha256:1.0.0");
+  }
+
+  @Test
   void aRegistryOnAPortOrLocalhostHasAHost() {
     settings.put("registry", "registry.example.com:5000/team");
     tags.put("registry.example.com:5000/team/app", List.of("1.0.0"));
