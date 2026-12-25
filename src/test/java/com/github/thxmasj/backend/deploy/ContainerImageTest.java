@@ -94,6 +94,14 @@ public class ContainerImageTest {
   }
 
   @Test
+  public void theRegistryOfAReferenceIsItsFirstPartIfThatIsAHostOrElseDockerHub() {
+    assertThat(ContainerImage.registry("ghcr.io/example/engine:1.0")).isEqualTo("ghcr.io");
+    assertThat(ContainerImage.registry("localhost:5000/engine@sha256:abc")).isEqualTo("localhost:5000");
+    assertThat(ContainerImage.registry("example/engine:1.0")).isEqualTo("docker.io");
+    assertThat(ContainerImage.registry("nginx@sha256:abc")).isEqualTo("docker.io");
+  }
+
+  @Test
   public void whenTheImageCannotBePulledThenPinningFails() {
     FakeDocker docker = new FakeDocker(true, "sha256:abc\nlinux/amd64\nE /app\n\n");
     docker.pullable = false;

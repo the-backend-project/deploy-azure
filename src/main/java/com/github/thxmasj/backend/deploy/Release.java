@@ -29,9 +29,9 @@ import java.util.regex.Pattern;
 /// String api = images.get("apiImage");
 /// ```
 ///
-/// The packages are in the registry `ghcr.io/<owner>`, the owner from the stack setting `registry`, or else from the
-/// environment variable `GITHUB_REPOSITORY_OWNER`, as GitHub Actions sets it, in lower case. The release is the tag of
-/// the stack setting `release`, or, when it is empty, the highest version tag, `MAJOR.MINOR.PATCH`, that every package
+/// The packages are in the OCI registry of the stack setting `registry`, given with its host and the namespace of the
+/// packages, if any, such as `ghcr.io/the-backend-project`, `docker.io/example`, `example.azurecr.io` or
+/// `registry.example.com:5000/team`. The release is the tag of the stack setting `release`, or, when it is empty, the highest version tag, `MAJOR.MINOR.PATCH`, that every package
 /// the program asks for has, so that a release whose images haven't all been published is skipped rather than
 /// half-deployed. Other tags, such as `main`, are ignored. The registry lists the tags of each package with its API,
 /// with the credentials `docker login` stored for it, if there are any, or else with an anonymous token.
@@ -45,34 +45,30 @@ import java.util.regex.Pattern;
 /// named after its setting.
 ///
 /// The deployment diagram, see [DeploymentDiagram], makes no lookups: each image of the release is
-/// `<registry>/<package>:<release>`, with `release` for a release that isn't set. A test of the program under Pulumi's
+/// `<registry>/<package>:<release>`, with `release` for a release that isn't set, and without the registry if it isn't
+/// set. A test of the program under Pulumi's
 /// mocks sets the image settings in its configuration, so that nothing is looked up or pulled.
 public final class Release {
 
-  private static final String REGISTRY = OciRegistry.GHCR;
   /// A version tag, as a release is tagged
   private static final Pattern VERSION = Pattern.compile("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)");
 
   private final Function<String, Optional<String>> settings;
-  private final UnaryOperator<String> environment;
   private final BiConsumer<String, Output<String>> export;
   private final Map<String, String> packages = new LinkedHashMap<>();
 
-  private Release(Function<String, Optional<String>> settings, UnaryOperator<String> environment,
-      BiConsumer<String, Output<String>> export) {
+  private Release(Function<String, Optional<String>> settings, BiConsumer<String, Output<String>> export) {
     this.settings = key -> settings.apply(key).filter(value -> !value.isBlank());
-    this.environment = environment;
     this.export = export;
   }
 
   /// A release read from the stack configuration of the program, which exports its outputs
   public static Release of(Context ctx) {
-    return new Release(ctx.config()::get, System::getenv, ctx::export);
+    return new Release(ctx.config()::get, ctx::export);
   }
 
-  static Release of(Function<String, Optional<String>> settings, UnaryOperator<String> environment,
-      BiConsumer<String, Output<String>> export) {
-    return new Release(settings, environment, export);
+  static Release of(Function<String, Optional<String>> settings, BiConsumer<String, Output<String>> export) {
+    return new Release(settings, export);
   }
 
   /// Adds an image
@@ -90,11 +86,11 @@ public final class Release {
   public Images resolve() {
     if (DiagramModel.drawing)
       return resolve(null, null);
-    return resolve(new OciRegistry()::tags, ContainerImage::pin);
+    return resolve(OciRegistry::tagsOf, ContainerImage::pin);
   }
 
-  /// @param registry the tags of a repository of the registry the packages are in, such as
-  ///     `the-backend-project/hello-world-api`, or none for the deployment diagram
+  /// @param registry the tags of a repository, given with its registry, such as
+  ///     `ghcr.io/the-backend-project/hello-world-api`, or none for the deployment diagram
   /// @param pin pins a reference by its digest, as [ContainerImage#pin(String)]
   Images resolve(Function<String, List<String>> registry, UnaryOperator<String> pin) {
     Map<String, String> images = new LinkedHashMap<>();
@@ -108,26 +104,33 @@ public final class Release {
     });
     Optional<String> release = Optional.empty();
     if (!fromRelease.isEmpty()) {
-      Optional<String> owner = settings.apply("registry")
-          .or(() -> Optional.ofNullable(environment.apply("GITHUB_REPOSITORY_OWNER")).filter(o -> !o.isBlank()))
-          .map(o -> o.toLowerCase(Locale.ROOT));
+      // The names of repositories are in lower case, and so are hosts as Docker gives them, as in ghcr.io/<owner> for
+      // an owner with capitals
+      Optional<String> namespace = settings.apply("registry")
+          .map(r -> r.strip().replaceFirst("/+$", "").toLowerCase(Locale.ROOT));
       List<String> repositories = fromRelease.stream()
-          .map(setting -> owner.map(o -> o + "/").orElse("") + packages.get(setting))
+          // The diagram shows the package without a registry when it isn't set
+          .map(setting -> namespace.map(n -> n + "/").orElse("") + packages.get(setting))
           .toList();
       String tag;
       if (registry == null) {
         tag = settings.apply("release").orElse("release");
       } else {
-        if (owner.isEmpty())
-          throw new IllegalArgumentException("Set registry, the owner of the packages in " + REGISTRY + ", to find "
-              + String.join(", ", packages(fromRelease)) + ", or set " + String.join(", ", fromRelease)
-              + " to the image itself");
+        if (namespace.isEmpty())
+          throw new IllegalArgumentException("Set registry, the registry of the packages with their namespace, such as"
+              + " ghcr.io/<owner>, to find " + String.join(", ", packages(fromRelease)) + ", or set "
+              + String.join(", ", fromRelease) + " to the image itself");
+        String host = namespace.get().split("/", 2)[0];
+        if (namespace.get().contains("://"))
+          throw new IllegalArgumentException("registry is given without a scheme, as in "
+              + namespace.get().substring(namespace.get().indexOf("://") + 3) + ", not " + namespace.get());
+        if (!OciRegistry.isHost(host))
+          throw new IllegalArgumentException("registry must begin with the host of the registry, such as ghcr.io/"
+              + namespace.get() + " or docker.io/" + namespace.get() + ", not " + namespace.get());
         tag = settings.apply("release").orElseGet(() -> latest(registry, repositories));
       }
       for (int i = 0; i < fromRelease.size(); i++) {
-        // The diagram shows the package without a registry when it doesn't know the owner
-        String prefix = owner.isEmpty() ? "" : REGISTRY + "/";
-        String reference = prefix + repositories.get(i) + ":" + tag;
+        String reference = repositories.get(i) + ":" + tag;
         images.put(fromRelease.get(i), registry == null ? reference : pin.apply(reference));
       }
       release = Optional.of(tag);
@@ -158,9 +161,8 @@ public final class Release {
     }
     return common.stream()
         .max(Comparator.comparing(Release::version, Release::compare))
-        .orElseThrow(() -> new IllegalStateException("No release has all of " + repositories.stream()
-            .map(r -> REGISTRY + "/" + r).toList() + ": none has a version tag, MAJOR.MINOR.PATCH, that all of them"
-            + " have. Set release to the tag of one."));
+        .orElseThrow(() -> new IllegalStateException("No release has all of " + repositories
+            + ": none has a version tag, MAJOR.MINOR.PATCH, that all of them have. Set release to the tag of one."));
   }
 
   private static int[] version(String tag) {

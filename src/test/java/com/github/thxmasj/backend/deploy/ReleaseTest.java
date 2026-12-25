@@ -16,13 +16,12 @@ import org.junit.jupiter.api.Test;
 public class ReleaseTest {
 
   private final Map<String, String> settings = new HashMap<>();
-  private final Map<String, String> environment = new HashMap<>();
   private final Map<String, Output<String>> exports = new LinkedHashMap<>();
   private final Map<String, List<String>> tags = new HashMap<>();
   private final List<String> pinned = new ArrayList<>();
 
   private Release release() {
-    return Release.of(key -> Optional.ofNullable(settings.get(key)), environment::get, exports::put);
+    return Release.of(key -> Optional.ofNullable(settings.get(key)), exports::put);
   }
 
   private Release.Images resolve(Release release) {
@@ -47,10 +46,10 @@ public class ReleaseTest {
 
   @Test
   void theLatestReleaseIsTheHighestVersionThatEveryPackageHas() {
-    environment.put("GITHUB_REPOSITORY_OWNER", "The-Backend-Project");
-    tags.put("the-backend-project/kibitzer-api", List.of("main", "0.9.0", "0.10.0", "0.10.1", "1.0.0-rc1"));
+    settings.put("registry", "ghcr.io/the-backend-project");
+    tags.put("ghcr.io/the-backend-project/kibitzer-api", List.of("main", "0.9.0", "0.10.0", "0.10.1", "1.0.0-rc1"));
     // 0.10.1 failed to publish the engine
-    tags.put("the-backend-project/kibitzer-engine", List.of("0.9.0", "0.10.0", "main"));
+    tags.put("ghcr.io/the-backend-project/kibitzer-engine", List.of("0.9.0", "0.10.0", "main"));
 
     var images = resolve(release().image("apiImage", "kibitzer-api").image("engineImage", "kibitzer-engine"));
 
@@ -67,27 +66,26 @@ public class ReleaseTest {
 
   @Test
   void versionsAreComparedByNumber() {
-    settings.put("registry", "owner");
-    tags.put("owner/app", List.of("9.9.9", "10.0.0", "2.10.0"));
+    settings.put("registry", "docker.io/owner");
+    tags.put("docker.io/owner/app", List.of("9.9.9", "10.0.0", "2.10.0"));
     assertThat(resolve(release().image("image", "app")).release()).contains("10.0.0");
   }
 
   @Test
   void theReleaseSettingIsTheTagWithoutLookingItUp() {
-    settings.put("registry", "Owner");
-    environment.put("GITHUB_REPOSITORY_OWNER", "other");
+    settings.put("registry", "example.azurecr.io/");
     settings.put("release", "0.9.0");
 
     var images = resolve(release().image("image", "app"));
 
-    assertThat(images.get("image")).isEqualTo("ghcr.io/owner/app@sha256:0.9.0");
+    assertThat(images.get("image")).isEqualTo("example.azurecr.io/app@sha256:0.9.0");
   }
 
   @Test
   void aConfiguredImageIsTakenAsItIsAndLeftOutOfTheRelease() {
-    settings.put("registry", "owner");
+    settings.put("registry", "ghcr.io/owner");
     settings.put("apiImage", "api-local");
-    tags.put("owner/engine", List.of("1.0.0"));
+    tags.put("ghcr.io/owner/engine", List.of("1.0.0"));
 
     var images = resolve(release().image("apiImage", "api").image("engineImage", "engine"));
 
@@ -111,17 +109,51 @@ public class ReleaseTest {
   }
 
   @Test
-  void withoutAnOwnerItFails() {
+  void withoutARegistryItFails() {
     settings.put("registry", " ");
     assertThatThrownBy(() -> resolve(release().image("image", "app")))
         .hasMessageContaining("Set registry");
   }
 
   @Test
+  void theRegistryBeginsWithItsHost() {
+    settings.put("registry", "the-backend-project");
+    assertThatThrownBy(() -> resolve(release().image("image", "app")))
+        .hasMessageContaining("registry must begin with the host of the registry, such as"
+            + " ghcr.io/the-backend-project");
+  }
+
+  @Test
+  void theRegistryIsGivenWithoutAScheme() {
+    settings.put("registry", "https://example.azurecr.io");
+    assertThatThrownBy(() -> resolve(release().image("image", "app")))
+        .hasMessageContaining("registry is given without a scheme, as in example.azurecr.io");
+  }
+
+  @Test
+  void theRegistryIsInLowerCase() {
+    settings.put("registry", "GHCR.io/Example-Org");
+    tags.put("ghcr.io/example-org/app", List.of("1.0.0"));
+    assertThat(resolve(release().image("image", "app")).get("image"))
+        .isEqualTo("ghcr.io/example-org/app@sha256:1.0.0");
+  }
+
+  @Test
+  void aRegistryOnAPortOrLocalhostHasAHost() {
+    settings.put("registry", "registry.example.com:5000/team");
+    tags.put("registry.example.com:5000/team/app", List.of("1.0.0"));
+    assertThat(resolve(release().image("image", "app")).get("image"))
+        .isEqualTo("registry.example.com:5000/team/app@sha256:1.0.0");
+    settings.put("registry", "localhost:5000");
+    tags.put("localhost:5000/app", List.of("2.0.0"));
+    assertThat(resolve(release().image("image", "app")).get("image")).isEqualTo("localhost:5000/app@sha256:2.0.0");
+  }
+
+  @Test
   void withoutACommonVersionItFails() {
-    settings.put("registry", "owner");
-    tags.put("owner/api", List.of("1.0.0", "main"));
-    tags.put("owner/engine", List.of("1.1.0"));
+    settings.put("registry", "ghcr.io/owner");
+    tags.put("ghcr.io/owner/api", List.of("1.0.0", "main"));
+    tags.put("ghcr.io/owner/engine", List.of("1.1.0"));
     assertThatThrownBy(() -> resolve(release().image("apiImage", "api").image("engineImage", "engine")))
         .hasMessageContaining("No release has all of [ghcr.io/owner/api, ghcr.io/owner/engine]");
   }
@@ -141,10 +173,10 @@ public class ReleaseTest {
 
   @Test
   void theDiagramShowsThePackageWithoutLookups() {
-    settings.put("registry", "owner");
+    settings.put("registry", "ghcr.io/owner");
     var images = release().image("image", "app").resolve(null, null);
     assertThat(images.get("image")).isEqualTo("ghcr.io/owner/app:release");
-    assertThat(Release.of(key -> Optional.empty(), key -> null, (k, v) -> {}).image("image", "app")
+    assertThat(Release.of(key -> Optional.empty(), (k, v) -> {}).image("image", "app")
         .resolve(null, null).get("image")).isEqualTo("app:release");
   }
 

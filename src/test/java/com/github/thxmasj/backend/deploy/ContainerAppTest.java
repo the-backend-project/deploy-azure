@@ -24,6 +24,7 @@ import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+@SuppressWarnings("unchecked")
 public class ContainerAppTest {
 
   private static final String IMAGE = "ghcr.io/example/engine@sha256:0123";
@@ -119,6 +120,36 @@ public class ContainerAppTest {
             "name", "api-key",
             "keyVaultUrl", "https://engine.vault.azure.net/secrets/API-KEY/1",
             "identity", "engine-identity-id")));
+  }
+
+  @Test
+  void theImageIsPulledWithTheRegistryCredentialsKeptAsASecret() {
+    deploy(containerAppArgs("example.azurecr.io/engine@sha256:0123")
+        .environment(environment().secrets(Output.of(Map.of("REGISTRY_PASSWORD", "other"))))
+        .registryCredentials(new ContainerAppArgs.RegistryCredentials("puller", Output.ofSecret("password")))
+        .build());
+
+    Map<String, Object> configuration = (Map<String, Object>) inputs(CONTAINER_APP).get("configuration");
+    assertThat(configuration.get("registries")).isEqualTo(List.of(Map.of(
+        "server", "example.azurecr.io",
+        "username", "puller",
+        "passwordSecretRef", "registry.password")));
+    assertThat(configuration.get("secrets")).asInstanceOf(InstanceOfAssertFactories.LIST)
+        .contains(Map.of("name", "registry.password", "value", "password"))
+        .contains(Map.of("name", "registry-password",
+            "keyVaultUrl", "https://engine.vault.azure.net/secrets/REGISTRY-PASSWORD/1",
+            "identity", "engine-identity-id"));
+  }
+
+  @Test
+  void anImageOfDockerHubIsPulledFromDockerIo() {
+    deploy(containerAppArgs("example/engine@sha256:0123")
+        .registryCredentials(new ContainerAppArgs.RegistryCredentials("puller", Output.ofSecret("password")))
+        .build());
+
+    Map<String, Object> configuration = (Map<String, Object>) inputs(CONTAINER_APP).get("configuration");
+    assertThat((List<Map<String, Object>>) configuration.get("registries"))
+        .extracting(r -> r.get("server")).containsExactly("docker.io");
   }
 
   @Test

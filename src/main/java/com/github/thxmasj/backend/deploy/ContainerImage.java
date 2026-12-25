@@ -82,8 +82,8 @@ public record ContainerImage(String id, String platform, List<String> entrypoint
     System.err.println("Pulling " + reference + " for " + PLATFORM + " to pin it by its digest");
     if (docker.tryRun("pull", "--platform", PLATFORM, reference).isEmpty())
       throw new IllegalArgumentException("Image " + reference + " could not be pulled from its registry, which a"
-          + " container app pulls it from: push it to a registry the container app can pull it from without"
-          + " credentials, and give it by its name there");
+          + " container app pulls it from: push it to a registry, give it by its name there, and log in to the"
+          + " registry with docker login if it is private");
     // Fails for another platform
     inspect(reference, docker);
     // Docker gives the repositories of Docker Hub without docker.io/ and library/
@@ -101,6 +101,16 @@ public record ContainerImage(String id, String platform, List<String> entrypoint
     String name = reference.contains("@") ? reference.substring(0, reference.indexOf('@')) : reference;
     int tag = name.lastIndexOf(':');
     return tag > name.lastIndexOf('/') ? name.substring(0, tag) : name;
+  }
+
+  /// The host of the registry of a reference, as Docker reads it: its first part if that has a dot or a port, or is
+  /// `localhost`, or else Docker Hub's, as in `ghcr.io` for `ghcr.io/example/engine:1.0` and `docker.io` for
+  /// `nginx:1`
+  static String registry(String reference) {
+    int slash = reference.indexOf('/');
+    if (slash > 0 && OciRegistry.isHost(reference.substring(0, slash)))
+      return reference.substring(0, slash);
+    return OciRegistry.DOCKER_HUB;
   }
 
   /// The Docker CLI

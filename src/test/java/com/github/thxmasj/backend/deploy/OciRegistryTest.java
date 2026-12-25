@@ -27,6 +27,10 @@ public class OciRegistryTest {
   private final List<String> requests = new ArrayList<>();
   /// The Basic credentials the token endpoint takes, besides none
   private String acceptedCredentials = "user:secret";
+  /// The identity token the token endpoint takes as a refresh token
+  private static final String IDENTITY_TOKEN = "refresh";
+  /// Whether the registry asks for the user name and password itself rather than for a token
+  private boolean basicRegistry;
 
   @BeforeEach
   void start() throws IOException {
@@ -34,12 +38,19 @@ public class OciRegistryTest {
     base = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
     server.createContext("/token", exchange -> {
       String authorization = record(exchange);
+      if (exchange.getRequestMethod().equals("POST")) {
+        String form = new String(exchange.getRequestBody().readAllBytes(), UTF_8);
+        respond(exchange, form.equals("service=registry.test&scope=repository%3Aowner%2Fapp%3Apull"
+            + "&grant_type=refresh_token&client_id=deploy-azure&refresh_token=" + IDENTITY_TOKEN)
+            ? 200 : 401, "{\"access_token\":\"identity\"}", Map.of());
+        return;
+      }
       String query = exchange.getRequestURI().getQuery();
       if (!query.equals("service=registry.test&scope=repository:owner/app:pull")) {
         respond(exchange, 400, "{}", Map.of());
       } else if (authorization.equals("-")) {
         respond(exchange, 200, "{\"token\":\"anonymous\"}", Map.of());
-      } else if (authorization.equals("Basic " + Base64.getEncoder().encodeToString(acceptedCredentials.getBytes(UTF_8)))) {
+      } else if (authorization.equals(basic(acceptedCredentials))) {
         respond(exchange, 200, "{\"access_token\":\"user\"}", Map.of());
       } else {
         respond(exchange, 401, "{}", Map.of());
@@ -49,6 +60,11 @@ public class OciRegistryTest {
       String authorization = record(exchange);
       if (!exchange.getRequestURI().getPath().equals("/v2/owner/app/tags/list")) {
         respond(exchange, 404, "{}", Map.of());
+      } else if (basicRegistry) {
+        if (authorization.equals(basic(acceptedCredentials)))
+          respond(exchange, 200, "{\"name\":\"owner/app\",\"tags\":[\"1.0.0\"]}", Map.of());
+        else
+          respond(exchange, 401, "{}", Map.of("WWW-Authenticate", "Basic realm=\"Registry\""));
       } else if (!authorization.startsWith("Bearer ")) {
         respond(exchange, 401, "{}", Map.of("WWW-Authenticate",
             "Bearer realm=\"" + base + "/token\",service=\"registry.test\",scope=\"repository:owner/app:pull\""));
@@ -73,6 +89,18 @@ public class OciRegistryTest {
     return authorization;
   }
 
+  private static String basic(String userPassword) {
+    return "Basic " + Base64.getEncoder().encodeToString(userPassword.getBytes(UTF_8));
+  }
+
+  private OciRegistry registry(Optional<OciRegistry.Credential> credential) {
+    return new OciRegistry("registry.test", base, () -> credential);
+  }
+
+  private static OciRegistry.Credential credential(String user, String secret) {
+    return new OciRegistry.Credential(user, secret);
+  }
+
   private static void respond(HttpExchange exchange, int status, String body, Map<String, String> headers)
       throws IOException {
     headers.forEach((name, value) -> exchange.getResponseHeaders().add(name, value));
@@ -84,7 +112,7 @@ public class OciRegistryTest {
 
   @Test
   void withoutCredentialsTheTagsAreListedWithAnAnonymousTokenPageByPage() {
-    assertThat(new OciRegistry(base, Optional::empty).tags("owner/app")).containsExactly("0.1.0", "main", "0.2.0");
+    assertThat(registry(Optional.empty()).tags("owner/app")).containsExactly("0.1.0", "main", "0.2.0");
     assertThat(requests).containsExactly(
         "/v2/owner/app/tags/list -",
         "/token -",
@@ -94,21 +122,71 @@ public class OciRegistryTest {
 
   @Test
   void withCredentialsTheTokenIsTheUsers() {
-    new OciRegistry(base, () -> Optional.of("user:secret")).tags("owner/app");
+    registry(Optional.of(credential("user", "secret"))).tags("owner/app");
     assertThat(requests).contains("/v2/owner/app/tags/list Bearer user").doesNotContain("/token -");
   }
 
   @Test
   void refusedCredentialsFallBackToAnAnonymousToken() {
     acceptedCredentials = "other:secret";
-    assertThat(new OciRegistry(base, () -> Optional.of("user:secret")).tags("owner/app")).contains("0.2.0");
+    assertThat(registry(Optional.of(credential("user", "secret"))).tags("owner/app")).contains("0.2.0");
     assertThat(requests).contains("/token -", "/v2/owner/app/tags/list Bearer anonymous");
   }
 
   @Test
   void anUnknownPackageFails() {
-    assertThatThrownBy(() -> new OciRegistry(base, Optional::empty).tags("owner/other"))
-        .hasMessageContaining("No package 127.0.0.1/owner/other");
+    assertThatThrownBy(() -> registry(Optional.empty()).tags("owner/other"))
+        .hasMessageContaining("No repository registry.test/owner/other");
+  }
+
+  @Test
+  void anIdentityTokenIsExchangedForATokenAsARefreshToken() {
+    assertThat(registry(Optional.of(OciRegistry.Credential.identityToken(IDENTITY_TOKEN))).tags("owner/app"))
+        .contains("0.2.0");
+    assertThat(requests).contains("/v2/owner/app/tags/list Bearer identity")
+        .doesNotContain("/v2/owner/app/tags/list Bearer anonymous");
+  }
+
+  @Test
+  void aRegistryAskingForBasicAuthenticationGetsTheCredentials() {
+    basicRegistry = true;
+    assertThat(registry(Optional.of(credential("user", "secret"))).tags("owner/app")).containsExactly("1.0.0");
+    assertThat(requests).containsExactly("/v2/owner/app/tags/list -",
+        "/v2/owner/app/tags/list " + basic("user:secret"));
+  }
+
+  @Test
+  void aRegistryAskingForBasicAuthenticationFailsWithoutOrWithRefusedCredentials() {
+    basicRegistry = true;
+    assertThatThrownBy(() -> registry(Optional.empty()).tags("owner/app"))
+        .hasMessageContaining("asks for a user name and password");
+    assertThatThrownBy(() -> registry(Optional.of(credential("user", "wrong"))).tags("owner/app"))
+        .hasMessageContaining("refused to list the tags");
+  }
+
+  @Test
+  void theHostOfARegistryHasADotOrAPortOrIsLocalhost() {
+    assertThat(OciRegistry.isHost("ghcr.io")).isTrue();
+    assertThat(OciRegistry.isHost("registry:5000")).isTrue();
+    assertThat(OciRegistry.isHost("localhost")).isTrue();
+    assertThat(OciRegistry.isHost("the-backend-project")).isFalse();
+    assertThat(OciRegistry.isHost("https:")).isFalse();
+    assertThat(OciRegistry.isHost("registry:http")).isFalse();
+    assertThatThrownBy(() -> OciRegistry.tagsOf("https://ghcr.io/owner/app"))
+        .hasMessageContaining("doesn't begin with the host of its registry");
+    assertThatThrownBy(() -> OciRegistry.tagsOf("the-backend-project/app"))
+        .hasMessageContaining("doesn't begin with the host of its registry");
+  }
+
+  @Test
+  void theApiOfDockerHubIsOnAHostOfItsOwnAndLoopbackRegistriesAreHttp() {
+    assertThat(OciRegistry.base("docker.io")).isEqualTo(URI.create("https://registry-1.docker.io"));
+    assertThat(OciRegistry.base("ghcr.io")).isEqualTo(URI.create("https://ghcr.io"));
+    assertThat(OciRegistry.base("example.azurecr.io")).isEqualTo(URI.create("https://example.azurecr.io"));
+    assertThat(OciRegistry.base("localhost:5000")).isEqualTo(URI.create("http://localhost:5000"));
+    assertThat(OciRegistry.base("127.0.0.1:5000")).isEqualTo(URI.create("http://127.0.0.1:5000"));
+    assertThat(OciRegistry.base("127.corp.example.com")).isEqualTo(URI.create("https://127.corp.example.com"));
+    assertThat(OciRegistry.base("127.0.0.1.nip.io")).isEqualTo(URI.create("https://127.0.0.1.nip.io"));
   }
 
   @Test
@@ -137,17 +215,48 @@ public class OciRegistryTest {
     assertThat(OciRegistry.dockerCredentials("ghcr.io", Optional.empty(), helper)).isEmpty();
     assertThat(OciRegistry.dockerCredentials("ghcr.io", Optional.of(json.readTree(
         "{\"credHelpers\":{\"ghcr.io\":\"ghcr\"},\"auths\":{\"ghcr.io\":{\"auth\":\"" + auth + "\"}}}")), helper))
-        .contains("ghcr:s");
+        .contains(credential("ghcr", "s"));
     assertThat(OciRegistry.dockerCredentials("ghcr.io", Optional.of(json.readTree(
         "{\"credsStore\":\"store\",\"auths\":{\"https://ghcr.io\":{\"auth\":\"" + auth + "\"}}}")), helper))
-        .contains("user:secret");
+        .contains(credential("user", "secret"));
     // Docker Desktop lists the registries of its store in auths without credentials
     assertThat(OciRegistry.dockerCredentials("ghcr.io", Optional.of(json.readTree(
         "{\"credsStore\":\"store\",\"auths\":{\"ghcr.io\":{}}}")), helper))
-        .contains("store:s");
+        .contains(credential("store", "s"));
     assertThat(OciRegistry.dockerCredentials("ghcr.io", Optional.of(json.readTree(
         "{\"credsStore\":\"missing\"}")), helper))
         .isEmpty();
+  }
+
+  @Test
+  void dockerHubsCredentialsAreUnderItsOwnKey() {
+    var json = JsonMapper.shared();
+    String auth = Base64.getEncoder().encodeToString("user:secret".getBytes(UTF_8));
+    OciRegistry.HelperRunner helper = (name, registry) -> Optional.of(
+        "{\"ServerURL\":\"" + registry + "\",\"Username\":\"" + registry + "\",\"Secret\":\"s\"}");
+
+    assertThat(OciRegistry.dockerCredentials("docker.io", Optional.of(json.readTree(
+        "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"" + auth + "\"}}}")), helper))
+        .contains(credential("user", "secret"));
+    assertThat(OciRegistry.dockerCredentials("docker.io", Optional.of(json.readTree(
+        "{\"credsStore\":\"store\"}")), helper))
+        .contains(credential("https://index.docker.io/v1/", "s"));
+  }
+
+  @Test
+  void anIdentityTokenOfDockerLoginIsTakenAsOne() {
+    var json = JsonMapper.shared();
+    String auth = Base64.getEncoder().encodeToString("00000000-0000-0000-0000-000000000000:".getBytes(UTF_8));
+    OciRegistry.HelperRunner helper = (name, registry) -> Optional.of(
+        "{\"ServerURL\":\"" + registry + "\",\"Username\":\"<token>\",\"Secret\":\"t\"}");
+
+    assertThat(OciRegistry.dockerCredentials("example.azurecr.io", Optional.of(json.readTree(
+        "{\"auths\":{\"example.azurecr.io\":{\"auth\":\"" + auth + "\",\"identitytoken\":\"t\"}}}")), helper))
+        .hasValueSatisfying(c -> assertThat(c.isIdentityToken()).isTrue())
+        .contains(OciRegistry.Credential.identityToken("t"));
+    assertThat(OciRegistry.dockerCredentials("example.azurecr.io", Optional.of(json.readTree(
+        "{\"credsStore\":\"store\"}")), helper))
+        .hasValueSatisfying(c -> assertThat(c.isIdentityToken()).isTrue());
   }
 
 }
