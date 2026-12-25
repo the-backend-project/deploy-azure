@@ -375,6 +375,25 @@ public class DeploymentDiagramTest {
   }
 
   @Test
+  void mainDeploysThePackageOfARelease() {
+    String plantUml = DeploymentDiagram.of(Main::stack)
+        .configuration("tits-azure-functions", "engine", Map.of(
+            "tits-azure-functions:imagePackage", "kibitzer-engine",
+            "tits-azure-functions:registry", "The-Backend-Project",
+            "tits-azure-functions:hosting", "containerApps"))
+        .plantUml();
+
+    assertThat(plantUml).contains("<<artifact>> kibitzer-engine\" <<container app>> as engine\n");
+  }
+
+  @Test
+  void mainNeedsAnImageOrAPackage() {
+    assertThatThrownBy(() -> DeploymentDiagram.of(Main::stack)
+        .configuration("tits-azure-functions", "engine", Map.of()).plantUml())
+        .hasStackTraceContaining("Set image, the image of the application, or imagePackage");
+  }
+
+  @Test
   void mainDeploysNoDatabaseOrVirtualNetworkToContainerApps() {
     assertThatThrownBy(() -> DeploymentDiagram.of(Main::stack)
         .configuration("tits-azure-functions", "engine", Map.of(

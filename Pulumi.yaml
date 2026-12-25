@@ -12,7 +12,20 @@ runtime:
 config:
   image:
     type: string
-    description: Container image of the application, built for linux/amd64, local or in a registry. For containerApps, in a registry it can be pulled from without credentials, by digest or by a tag, which is pinned by its digest.
+    default: ""
+    description: Container image of the application, built for linux/amd64, local or in a registry. For containerApps, in a registry it can be pulled from without credentials, by digest or by a tag, which is pinned by its digest. Required unless imagePackage is set, and used instead of it when both are.
+  imagePackage:
+    type: string
+    default: ""
+    description: Package of the application's image in a release published to ghcr.io/<registry>, pinned by its digest, used when image isn't set
+  release:
+    type: string
+    default: ""
+    description: Tag of the release whose package imagePackage is deployed. By default the highest version tag, MAJOR.MINOR.PATCH, of the package.
+  registry:
+    type: string
+    default: ""
+    description: Owner of the packages of the release in ghcr.io. By default the environment variable GITHUB_REPOSITORY_OWNER.
   hosting:
     type: string
     default: functions
