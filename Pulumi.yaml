@@ -1,5 +1,5 @@
-# Deploys an application built with the state machine to Azure Functions with a serverless Azure SQL database. See
-# the README. Build the program before running Pulumi:
+# Deploys an application built with the state machine to Azure Functions with a serverless Azure SQL database, or to
+# Azure Container Apps without a database. See the README. Build the program before running Pulumi:
 #
 #   mvn package -DskipTests
 
@@ -12,7 +12,28 @@ runtime:
 config:
   image:
     type: string
-    description: Local container image of the application, built for linux/amd64
+    default: ""
+    description: Container image of the application, built for linux/amd64, local or in a registry. For containerApps, in a registry, which it is pulled from with registryUsername and registryPassword if they are set, by digest or by a tag, which is pinned by its digest. Required unless imagePackage is set, and used instead of it when both are.
+  imagePackage:
+    type: string
+    default: ""
+    description: Package of the application's image in a release published to the registry registry, pinned by its digest, used when image isn't set
+  release:
+    type: string
+    default: ""
+    description: Tag of the release whose package imagePackage is deployed. By default the highest version tag, MAJOR.MINOR.PATCH, of the package.
+  registry:
+    type: string
+    default: ""
+    description: OCI registry of the packages of the release, with its host and the namespace of the packages, if any, e.g. ghcr.io/the-backend-project, docker.io/example or example.azurecr.io. Required with imagePackage.
+  registryUsername:
+    type: string
+    default: ""
+    description: User name the container app pulls the image from its registry with, along with the secret registryPassword, which is set with pulumi config set --secret. Only used for containerApps; a function app is built from the image on the deploying machine, which pulls it with the credentials of docker login.
+  hosting:
+    type: string
+    default: functions
+    description: Where the application runs, functions (Azure Functions on Flex Consumption) or containerApps (Azure Container Apps on the Consumption workload profile, without a database, Kafka triggers or virtual network)
   name:
     type: string
     default: ""
@@ -72,11 +93,19 @@ config:
   instanceMemory:
     type: integer
     default: 512
-    description: Memory in MB of each instance of the function app, 512, 2048 or 4096
+    description: Memory in MB of each instance of the function app, 512, 2048 or 4096. Not used for containerApps.
+  cpu:
+    type: string
+    default: "0.5"
+    description: vCPUs of each replica of the container app, 0.25 to 4 in steps of 0.25, each with 2 GiB of memory per vCPU. Only used for containerApps.
+  containerAppLocation:
+    type: string
+    default: ""
+    description: Region of the container app and its resources, e.g. uksouth, where Azure is short of capacity for new Container Apps environments in azure-native:location. Defaults to azure-native:location. Only used for containerApps.
   maximumInstanceCount:
     type: integer
     default: 10
-    description: Maximum number of instances the function app scales out to
+    description: Maximum number of instances the function app, or replicas the container app, scales out to
   alertEmails:
     type: array
     items:

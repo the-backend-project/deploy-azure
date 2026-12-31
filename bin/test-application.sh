@@ -9,7 +9,7 @@
 #    instead, and pulls it if it isn't in the local Docker engine, as a deployment does. It gets no database, so it must
 #    serve without one, and its HTTP endpoint / is expected to answer 200.
 # 2. Builds the image provisioning the database, provision/Dockerfile, for linux/amd64 as deploy-azure-provision, the
-#    same way.
+#    same way, with mssql-jdbc copied from the Maven repository first.
 # 3. Runs mvn verify with the images, passing on the arguments of this script.
 #
 # Needs Docker, and a linux/amd64 machine, as the function packages run on the machine itself.
@@ -23,6 +23,7 @@ else
   docker build --platform linux/amd64 --build-arg NATIVE_IMAGE_OPTS="${NATIVE_IMAGE_OPTS:--Ob}" -t "$image" src/test/app
 fi
 
+mvn -B dependency:copy@provision-database "$@"
 docker build --platform linux/amd64 --build-arg NATIVE_IMAGE_OPTS="${NATIVE_IMAGE_OPTS:--Ob}" \
   -f provision/Dockerfile -t deploy-azure-provision .
 

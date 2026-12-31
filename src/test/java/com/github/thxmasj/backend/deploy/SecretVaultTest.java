@@ -119,7 +119,7 @@ public class SecretVaultTest {
     PulumiTest.withMocks(mocks)
         .runTest(_ -> {
           var parent = new ComponentResource("test:index:App", "shop-api", ComponentResourceOptions.Empty);
-          var vault = new SecretVault("shop-api", Output.of("shop-api"), Output.of("principal"),
+          var vault = new SecretVault("shop-api", Output.of("shop-api"), null, Output.of("principal"),
               Output.ofSecret(secrets), parent);
           vault.references().applyValue(s -> {
             settings.set(s);

@@ -41,6 +41,7 @@ jobs:
         run: |
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image=ghcr.io/the-backend-project/deploy-azure-provision:main
+          mvn -B dependency:copy@provision-database
           docker build --platform linux/amd64 --build-arg NATIVE_IMAGE_OPTS=-Ob -f provision/Dockerfile -t "$image" \
             --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY \
             --label org.opencontainers.image.revision=$GITHUB_SHA .

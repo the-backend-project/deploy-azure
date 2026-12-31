@@ -105,9 +105,11 @@ public class EventAlertLinesTest {
   /// as a term, as `has` finds them in the index of the table, and whose field `severity` is the severity
   private static List<JsonNode> selected(EventAlert alert) {
     Pattern term = Pattern.compile("(?i)(?<![\\p{Alnum}])" + Pattern.quote(alert.severity()) + "(?![\\p{Alnum}])");
-    assertThat(alert.query())
-        .contains("message startswith \"{\" and message has \"" + alert.severity() + "\"")
-        .contains("line.severity == \"" + alert.severity() + "\"");
+    // The queries of every table select the lines alike, once the table has the line in message
+    for (EventAlert.Logs logs : EventAlert.Logs.values())
+      assertThat(alert.query(logs))
+          .startsWith(logs.source() + "\n| where message startswith \"{\" and message has \"" + alert.severity() + "\"")
+          .contains("line.severity == \"" + alert.severity() + "\"");
     return lines.stream()
         .filter(line -> line.startsWith("{") && term.matcher(line).find())
         .map(EventAlertLinesTest::parse)
