@@ -1338,8 +1338,10 @@ was merged since the last release, or when someone who can write to the reposito
 with `/release`. Below 1.0.0 the version is the next minor version if one of the pull requests since the last release
 has the label `breaking`, which a pull request that a repository using the library has to adapt to gets, with a
 section `## How to adapt`, and the next patch version otherwise. The workflow
-[Publish package to GitHub Packages](.github/workflows/maven-deploy.yml), which the release starts, then sets the
-version of the pom to the tag, publishes the image provisioning the database as
+[Publish package to GitHub Packages](.github/workflows/maven-deploy.yml), which the release starts, then publishes
+with the reusable workflow `publish.yml` of
+[the-backend-project/agents](https://github.com/the-backend-project/agents#publishing-a-release): it sets the version
+of the pom to the tag, publishes the image provisioning the database as
 `ghcr.io/the-backend-project/deploy-azure-provision:<version>`, and then the library, with that image pinned by its
 digest as the default of `provisionImage`, and the release opens an issue in each repository of the organization whose
 poms use it. The workflow [Build](.github/workflows/build.yml) publishes the image of each commit on `main` as
