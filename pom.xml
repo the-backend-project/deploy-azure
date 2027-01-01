@@ -27,8 +27,9 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
 
-  <!-- A release publishes the library to the GitHub Packages of this repository. The id is that of the server in
-       Maven's settings.xml with the credentials, which the workflow Publish package to GitHub Packages writes. -->
+  <!-- A release publishes the library to the GitHub Packages of this repository, with the workflow Publish package to
+       GitHub Packages, which deploys there what mvn deploy stages in a directory. The id is that of the server in
+       Maven's settings.xml with the credentials, for a deployment by hand. -->
   <distributionManagement>
     <repository>
       <id>github</id>
